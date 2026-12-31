@@ -100,10 +100,14 @@ async function start() {
   // The default level puts the window right behind the taskbar, and it stops being
   // on top in computers where the taskbar itself is not.
   const applyOnTop = () => window.setAlwaysOnTop(wantsOnTop(), "screen-saver");
-  // Other programs can also take the window out of the top.
+  // Other programs can also take the window out of the top, or be always on top
+  // themselves. The orb goes above those too, but not over its own tray menu.
+  let trayMenuOpen = false;
   const keepOnTop = setInterval(() => {
-    if (wantsOnTop() && window.isVisible() && !window.isAlwaysOnTop()) applyOnTop();
-  }, 2000);
+    if (!wantsOnTop() || !window.isVisible() || trayMenuOpen) return;
+    if (!window.isAlwaysOnTop()) applyOnTop();
+    if (mode === "orb") window.moveTop();
+  }, 1000);
   window.on("closed", () => clearInterval(keepOnTop));
 
   const describeMode = () => ({ mode, side, maximized: mode === "panel" && maximized });
@@ -552,22 +556,23 @@ async function start() {
   const tray = new Tray(nativeImage.createFromPath(path.join(ROOT, "assets", "tray.png")));
   tray.setToolTip("Midnight APX");
   tray.on("click", () => setMode("panel", { focus: true }));
-  tray.setContextMenu(
-    Menu.buildFromTemplate([
-      { label: "Abrir painel", click: () => setMode("panel", { focus: true }) },
-      { label: "Falar", click: actions.talk },
-      { label: "Parar tudo", click: actions.stop },
-      {
-        label: "Configurações",
-        click: () => {
-          setMode("panel", { focus: true });
-          ui({ type: "open-settings" });
-        },
+  const trayMenu = Menu.buildFromTemplate([
+    { label: "Abrir painel", click: () => setMode("panel", { focus: true }) },
+    { label: "Falar", click: actions.talk },
+    { label: "Parar tudo", click: actions.stop },
+    {
+      label: "Configurações",
+      click: () => {
+        setMode("panel", { focus: true });
+        ui({ type: "open-settings" });
       },
-      { type: "separator" },
-      { label: "Sair", click: () => app.quit() },
-    ]),
-  );
+    },
+    { type: "separator" },
+    { label: "Sair", click: () => app.quit() },
+  ]);
+  trayMenu.on("menu-will-show", () => (trayMenuOpen = true));
+  trayMenu.on("menu-will-close", () => (trayMenuOpen = false));
+  tray.setContextMenu(trayMenu);
 
   app.on("second-instance", () => setMode("panel", { focus: true }));
   app.on("window-all-closed", () => app.quit());
