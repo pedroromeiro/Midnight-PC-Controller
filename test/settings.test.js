@@ -5,6 +5,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { AI_PROVIDERS, checkAI, missingForAI, openCodeConfig, pickModel } from "../src/main/ai.js";
 import { ORB_WINDOW, cornerBox, orbBox, placeOrb } from "../src/main/orb-place.js";
+import { personalInstructions } from "../src/main/backend.js";
 import { PANEL_MIN, centerPanel, fitPanel, resizePanel, restoreUnder } from "../src/main/panel-place.js";
 import { Settings } from "../src/main/settings.js";
 
@@ -144,4 +145,15 @@ test("o painel volta com a barra de título ao alcance", () => {
   assert.equal(fitPanel({ x: 0, y: 0, width: 1240, height: 760 }, { x: 0, y: 0, width: 640, height: 400 }).width, 640);
   const restored = restoreUnder({ x: 1707 + 768, y: 240 }, area, { width: 1000, height: 600 });
   assert.deepEqual(restored, { x: 1707 + 768 - 500, y: 235, width: 1000, height: 600 });
+});
+
+test("o nome escolhido entra nas instruções do assistente", () => {
+  const { settings } = create();
+  assert.equal(personalInstructions(settings), "");
+  settings.set("user.name", "Zé da Silva");
+  assert.match(personalInstructions(settings), /Chame o usuário de "Zé da Silva"/);
+  settings.set("ai.instructions", "Seja direto.");
+  assert.match(personalInstructions(settings), /Zé da Silva[^]*Seja direto\./);
+  assert.equal(settings.export({ withKeys: false }).values["user.name"], "Zé da Silva");
+  assert.throws(() => settings.set("user.name", "a\nb"));
 });

@@ -283,11 +283,19 @@ export class Preferences {
     });
     this.modelList = { select, status };
     queueMicrotask(() => this.showModels(this.#models));
+    const name = el("input", {
+      type: "text",
+      maxLength: 60,
+      spellcheck: false,
+      value: this.#value("user.name"),
+      placeholder: "Exemplo: Ana, chefe, senhor",
+      onchange: () => this.#save("user.name", name.value.trim()),
+    });
     const instructions = el("textarea", {
       rows: 4,
       maxLength: 4000,
       value: this.#value("ai.instructions"),
-      placeholder: "Exemplo: me chame de Ana e seja bem direto.",
+      placeholder: "Exemplo: seja bem direto e evite piadas.",
       onchange: () => this.#save("ai.instructions", instructions.value),
     });
     return [
@@ -295,6 +303,7 @@ export class Preferences {
       row("Modelo", select),
       status,
       ...this.#extensionNotice(el("button", { type: "button", onclick: () => this.#show("chrome") }, "Ver navegadores")),
+      row("Seu nome", name, "Como ele deve chamar você."),
       this.#choice(
         "ai.autonomy",
         "Autonomia",

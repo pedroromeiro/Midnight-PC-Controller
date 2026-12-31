@@ -14,6 +14,19 @@ const MEMORY = {
   "notas.md": "# Notas\n",
 };
 
+export function personalInstructions(settings) {
+  const name = settings.get("user.name").trim();
+  const extra = settings.get("ai.instructions").trim();
+  const parts = [];
+  if (name) {
+    parts.push(
+      `# Como chamar o usuário\n\nChame o usuário de "${name}", mesmo que o perfil traga outro nome. Use com naturalidade, de vez em quando, e não em toda frase.`,
+    );
+  }
+  if (extra) parts.push(`# Preferências do usuário para o seu comportamento\n\n${extra}`);
+  return parts.length ? `${parts.join("\n\n")}\n` : "";
+}
+
 export class Backend {
   #child = null;
   #starting = null;
@@ -33,11 +46,7 @@ export class Backend {
       const file = path.join(agentDir, "memory", name);
       if (!fs.existsSync(file)) fs.writeFileSync(file, content);
     }
-    const extra = settings.get("ai.instructions").trim();
-    fs.writeFileSync(
-      path.join(agentDir, "instructions.md"),
-      extra ? `# Preferências do usuário para o seu comportamento\n\n${extra}\n` : "",
-    );
+    fs.writeFileSync(path.join(agentDir, "instructions.md"), personalInstructions(settings));
     const copy = (from, to) => {
       const target = path.join(this.configDir, to);
       fs.mkdirSync(path.dirname(target), { recursive: true });

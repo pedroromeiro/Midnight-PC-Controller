@@ -334,7 +334,7 @@ async function start() {
       store.set("orb", null);
       if (mode === "orb") setMode("orb");
     }
-    if (name === "ai.autonomy" || name === "ai.instructions") backend.writeConfig();
+    if (["user.name", "ai.autonomy", "ai.instructions"].includes(name)) backend.writeConfig();
     if (name === `ai.${provider}.model`) void useModel(value).then(() => publishModels({ ...models, current: value }));
     if (["ai.provider", `key.${provider}`, `ai.${provider}.baseURL`].includes(name)) void connectAI();
     applySimple();
@@ -507,7 +507,8 @@ async function start() {
     voices: () => listVoices(settings),
     "try-voice": () => {
       speech.stop();
-      speech.say(`Olá, eu sou o Midnight. É só dizer ${settings.get("wake.word")} e fazer um pedido.`);
+      const name = settings.get("user.name").trim();
+      speech.say(`Olá${name ? `, ${name}` : ""}, eu sou o Midnight. É só dizer ${settings.get("wake.word")} e fazer um pedido.`);
     },
     "try-transcription": async () => {
       const recording = await fs.readFile(path.join(ROOT, "assets", "teste.wav"));

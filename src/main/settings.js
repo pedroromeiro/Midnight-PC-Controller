@@ -9,6 +9,7 @@ const between = (min, max) => (value) => Number.isFinite(value) && value >= min 
 const shortcut = (value) => value === "" || /^((Control|Alt|Shift|Super)\+)+([A-Z0-9]|F\d{1,2}|Space)$/.test(value);
 
 const FIELDS = {
+  "user.name": ["", (value) => text(60)(value) && !/\p{C}/u.test(value)],
   "wake.enabled": [true, bool],
   "wake.word": ["Midnight", isWakeWord],
   "wake.sensitivity": ["normal", oneOf("low", "normal", "high")],

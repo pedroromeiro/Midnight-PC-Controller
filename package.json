@@ -1,7 +1,7 @@
 {
   "name": "midnight-apx",
   "productName": "Midnight APX",
-  "version": "0.2.0",
+  "version": "1.0.0",
   "description": "Assistente pessoal por voz que controla o Windows e o navegador.",
   "private": true,
   "type": "module",
@@ -11,6 +11,7 @@
     "test": "node --test \"test/*.test.js\"",
     "icons": "node tools/make-icons.js",
     "vendor": "node tools/fetch-vendor.js",
+    "export-settings": "electron tools/export-settings.js",
     "dist": "node tools/fetch-vendor.js && electron-builder --win"
   },
   "dependencies": {

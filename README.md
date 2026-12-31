@@ -44,6 +44,7 @@ npm run vendor   # baixa os programas que vão dentro do instalador
 npm start
 npm test
 npm run dist     # gera o instalador em dist/
+npm run export-settings   # salva em Documentos as suas configurações, com as chaves legíveis
 ```
 
 | Pasta | Conteúdo |
