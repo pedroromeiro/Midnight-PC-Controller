@@ -323,7 +323,7 @@ body[data-mode="orb"][data-side="left"] .caption {
   background: rgb(255 179 87 / 0.08);
 }
 .notice b { font-weight: 600; }
-#chrome-help { margin-top: 10px; font-size: 14px; }
+.side .notice { margin-top: 10px; font-size: 14px; }
 
 #settings {
   width: 820px;

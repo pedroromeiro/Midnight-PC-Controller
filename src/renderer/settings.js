@@ -10,6 +10,7 @@ const TABS = {
   listen: "Microfone",
   window: "Geral",
   chrome: "Navegadores",
+  update: "Update",
 };
 const LANGUAGES = [
   ["pt-BR", "Português (Brasil)"],
@@ -25,6 +26,16 @@ const FIELDS = {
   region: ["Região", "brazilsouth"],
 };
 const OTHER = "\0other";
+const UPDATE_STEPS = {
+  unavailable: () => "A atualização só funciona no Midnight instalado.",
+  idle: () => "",
+  checking: () => "Procurando",
+  current: () => "Você já tem a versão mais recente.",
+  downloading: ({ version, percent }) => `Baixando a versão ${version}: ${percent}%`,
+  ready: ({ version }) => `A versão ${version} está pronta para instalar.`,
+  installing: ({ version }) => `Instalando a versão ${version}. O Midnight fecha e abre de novo sozinho.`,
+  failed: ({ problem }) => problem,
+};
 
 function el(tag, props = {}, ...children) {
   const node = document.createElement(tag);
@@ -55,6 +66,7 @@ export class Preferences {
   #models = null;
   #timers = [];
   #heard = 0;
+  #drawUpdate = null;
 
   constructor({ readLevel }) {
     this.readLevel = readLevel;
@@ -97,6 +109,7 @@ export class Preferences {
 
   #leave() {
     this.#timers.splice(0).forEach(clearInterval);
+    this.#drawUpdate = null;
     void midnight.request("test-wake", false);
   }
 
@@ -608,6 +621,43 @@ export class Preferences {
         this.#button("Abrir pasta", status, () => copy("open-extension", ""), ""),
       ),
     ];
+  }
+
+  _update() {
+    const status = this.#status();
+    const progress = el("meter", { min: 0, max: 100, "aria-label": "Download" });
+    const button = el("button", { type: "button", onclick: () => midnight.request("update") });
+    this.#drawUpdate = () => {
+      const { update } = this.#data;
+      status.textContent = UPDATE_STEPS[update.step](update);
+      progress.hidden = update.step !== "downloading";
+      progress.value = update.percent ?? 0;
+      button.textContent = update.step === "ready" ? "Instalar agora" : "Procurar e atualizar";
+      button.disabled = ["unavailable", "checking", "downloading", "installing"].includes(update.step);
+    };
+    this.#drawUpdate();
+    return [
+      el("p", {}, `Versão instalada: Midnight APX ${this.#data.version}`),
+      el("p", {}, "O Midnight procura uma versão nova no GitHub, baixa, instala e abre de novo. As configurações, as chaves e as conversas continuam."),
+      el(
+        "div",
+        { className: "actions" },
+        button,
+        el("button", { type: "button", onclick: () => midnight.request("releases") }, "Ver versões"),
+      ),
+      progress,
+      status,
+      this.#toggle(
+        "update.auto",
+        "Atualizar sozinho",
+        "Procura quando abre e a cada 4 horas. Instala quando você fecha o Midnight ou quando ninguém usa o computador por 5 minutos.",
+      ),
+    ];
+  }
+
+  showUpdate(update) {
+    this.#data.update = update;
+    this.#drawUpdate?.();
   }
 
   browsersChanged(installed) {

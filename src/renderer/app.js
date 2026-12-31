@@ -17,6 +17,7 @@ const MAX_ITEMS = 120;
 const PROBLEM_MS = 9000;
 const CAPTION_MS = 9000;
 const BROWSER_WAIT_MS = 40000;
+const UPDATED_MS = 60000;
 
 let state = "offline";
 let microphone = null;
@@ -142,6 +143,21 @@ function setBrowsers({ browsers, installed }) {
   $("chrome-help").hidden = online || installed;
 }
 
+function showUpdate({ step, version }) {
+  $("update-help").hidden = step !== "ready";
+  $("update-help").querySelector("p").textContent = `A versão ${version} está pronta.`;
+  $("update-help").querySelector("button").hidden = false;
+}
+
+function showUpdated(version) {
+  $("update-help").hidden = false;
+  $("update-help").querySelector("p").textContent = `Midnight atualizado para a versão ${version}.`;
+  $("update-help").querySelector("button").hidden = true;
+  setTimeout(() => {
+    if ($("update-help").querySelector("button").hidden) $("update-help").hidden = true;
+  }, UPDATED_MS);
+}
+
 function setPressed(button, pressed) {
   button.setAttribute("aria-pressed", String(pressed));
 }
@@ -201,6 +217,10 @@ const handlers = {
     showModels(m);
     preferences.showModels(m);
   },
+  update: (m) => {
+    if (m.update.step === "ready" || m.update.step === "installing") showUpdate(m.update);
+    preferences.showUpdate(m.update);
+  },
   "wake-heard": () => preferences.wakeHeard(),
   "open-settings": (m) => preferences.open(m.tab),
 };
@@ -256,6 +276,7 @@ $("shrink").addEventListener("click", () => request("mode", "orb"));
 $("hide").addEventListener("click", () => request("hide"));
 $("gear").addEventListener("click", () => preferences.open());
 $("chrome-help").querySelector("button").addEventListener("click", () => preferences.open("chrome"));
+$("update-help").querySelector("button").addEventListener("click", () => request("update"));
 $("problem").addEventListener("click", () => ($("problem").hidden = true));
 $("compose").addEventListener("submit", (event) => {
   event.preventDefault();
@@ -370,6 +391,7 @@ preferences.load(initial);
 applySettings(initial.values);
 showModels(initial.models);
 initial.problems.forEach(showProblem);
+if (initial.updated) showUpdated(initial.version);
 if (initial.needsSetup) {
   preferences.open("ai");
   document.querySelector("#settings-page input[type=password]")?.focus();

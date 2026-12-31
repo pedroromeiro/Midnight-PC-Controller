@@ -8,6 +8,7 @@
 | [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) e modelo KWS GigaSpeech | Apache 2.0 | Palavra de ativação |
 | [Silero VAD](https://github.com/snakers4/silero-vad) | MIT | Fim da fala |
 | [Electron](https://github.com/electron/electron) | MIT | Aplicativo |
+| [electron-updater](https://github.com/electron-userland/electron-builder) | MIT | Atualização |
 | [ws](https://github.com/websockets/ws) | MIT | Comunicação com o navegador |
 | [Saira](https://github.com/Omnibus-Type/Saira) | SIL OFL 1.1 | Fonte |
 

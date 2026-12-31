@@ -11,12 +11,14 @@ import {
   globalShortcut,
   ipcMain,
   nativeImage,
+  powerMonitor,
   protocol,
   safeStorage,
   screen,
   session,
   shell,
 } from "electron";
+import electronUpdater from "electron-updater";
 import { AI_PROVIDERS, checkAI, findProvider, missingForAI, pickModel } from "./ai.js";
 import { Assistant } from "./assistant.js";
 import { Backend } from "./backend.js";
@@ -29,6 +31,7 @@ import { PANEL, centerPanel, fitPanel, resizePanel, restoreUnder } from "./panel
 import { Settings } from "./settings.js";
 import { createStore } from "./store.js";
 import { startTelemetry } from "./telemetry.js";
+import { Updater } from "./updater.js";
 import { SUGGESTED_WORDS } from "./voice/keywords.js";
 import { Speech } from "./voice/speech.js";
 import { STT_PROVIDERS, createTurn, tryTranscription } from "./voice/stt.js";
@@ -36,6 +39,9 @@ import { TTS_PROVIDERS, listVoices, synthesize } from "./voice/tts.js";
 import { createSpeechDetector, createWakeWord } from "./voice/wake-word.js";
 
 const ORIGIN = "midnight://app";
+const RELEASES = "https://github.com/pedroromeiro/Midnight-PC-Controller/releases";
+// Time without anyone using the computer or the assistant before a restart.
+const QUIET_MS = 5 * 60_000;
 const TYPES = {
   ".html": "text/html",
   ".js": "text/javascript",
@@ -241,6 +247,47 @@ async function start() {
     onSample: (sample) => ui({ type: "telemetry", ...sample }),
   });
 
+  // ---- Updates ----
+
+  const updater = new Updater(electronUpdater.autoUpdater);
+  updater.on("change", (update) => ui({ type: "update", update }));
+  if (app.isPackaged) {
+    // The installer of the last update stays there, and may still be closing.
+    const { name } = JSON.parse(readFileSync(path.join(ROOT, "package.json"), "utf8"));
+    const pending = path.join(process.env.LOCALAPPDATA, `${name}-updater`, "pending");
+    fs.rm(pending, { recursive: true, force: true, maxRetries: 5, retryDelay: 1000 }).catch(() => {});
+  }
+
+  const updating = store.get("updating");
+  const updated = updating?.version === app.getVersion();
+  if (updating) store.set("updating", null);
+  if (updating && !updated) {
+    store.set("updateFailed", updating.version);
+    report(`A atualização para a versão ${updating.version} não terminou. Tente de novo em Configurações > Update.`);
+  }
+
+  let lastActivity = Date.now();
+  assistant.on("ui", ({ type }) => {
+    if (type === "state") lastActivity = Date.now();
+  });
+
+  function installUpdate() {
+    store.set("updating", { version: updater.status.version, view: window.isVisible() ? mode : "hidden" });
+    updater.install();
+  }
+
+  updater.watch({
+    isEnabled: () => settings.get("update.auto"),
+    isQuiet: () =>
+      // Trying again by itself could restart the app forever.
+      updater.status.version !== store.get("updateFailed") &&
+      ["idle", "offline"].includes(assistant.state) &&
+      !assistant.busy &&
+      Date.now() - lastActivity > QUIET_MS &&
+      powerMonitor.getSystemIdleTime() * 1000 > QUIET_MS,
+    onQuiet: installUpdate,
+  });
+
   // ---- Model ----
 
   let models = { options: [], current: "", problem: missingForAI(settings) };
@@ -328,6 +375,7 @@ async function start() {
     assistant.followUp = settings.get("listen.followUp");
     assistant.fillers = settings.get("tts.fillers");
     speech.muted = !settings.get("tts.enabled");
+    updater.installOnQuit = settings.get("update.auto");
     applyOnTop();
   }
 
@@ -475,6 +523,8 @@ async function start() {
     extensionDir,
     startsWithWindows: app.getLoginItemSettings(loginItem()).openAtLogin,
     version: app.getVersion(),
+    update: updater.status,
+    updated,
     permissions: assistant.permissions,
     problems,
   });
@@ -483,9 +533,10 @@ async function start() {
     ready: () => {
       if (!shownInitially) {
         shownInitially = true;
-        const hidden = process.argv.includes("--hidden") || settings.get("window.start") === "orb";
-        if (hidden && !missingForAI(settings)) setMode("orb");
-        else setMode("panel", { focus: true });
+        const collapsed = process.argv.includes("--hidden") || settings.get("window.start") === "orb";
+        const view = updated ? updating.view : collapsed && !missingForAI(settings) ? "orb" : "panel";
+        // After an update it comes back the way it was.
+        if (view !== "hidden") setMode(view, { focus: view === "panel" });
         void client.run();
       }
       return snapshot();
@@ -535,6 +586,10 @@ async function start() {
     "open-extension": () => shell.openPath(extensionDir),
     export: (withKeys) => exportSettings(Boolean(withKeys)),
     import: () => importSettings(),
+    update: async () => {
+      if (await updater.prepare()) installUpdate();
+    },
+    releases: () => shell.openExternal(RELEASES),
     "copy-extension": () => clipboard.writeText(extensionDir),
     "key-page": (id) => {
       const page = [...AI_PROVIDERS, ...STT_PROVIDERS, ...TTS_PROVIDERS].find((provider) => provider.id === id)?.keyPage;
@@ -579,6 +634,7 @@ async function start() {
   app.on("will-quit", () => {
     globalShortcut.unregisterAll();
     stopTelemetry();
+    updater.close();
     client.close();
     hub.close();
     void backend.stop();

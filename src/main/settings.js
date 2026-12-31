@@ -33,6 +33,7 @@ const FIELDS = {
   "window.start": ["panel", oneOf("panel", "orb")],
   "window.corner": ["right", oneOf("left", "right")],
   "window.onTop": [true, bool],
+  "update.auto": [true, bool],
   "shortcut.talk": ["Control+Alt+J", shortcut],
   "shortcut.panel": ["Control+Alt+H", shortcut],
   "shortcut.stop": ["Control+Alt+X", shortcut],

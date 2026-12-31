@@ -30,6 +30,12 @@ Os atalhos, a palavra e quase todo o resto mudam na engrenagem do painel. Em **G
 
 Lembretes só disparam com o programa aberto. Ele continua na bandeja quando você oculta o painel.
 
+## Atualizar
+
+Na aba **Update**, clique em **Procurar e atualizar**: o Midnight busca a versão nova no GitHub, baixa, instala e abre de novo. Com **Atualizar sozinho** ligado, ele faz isso quando você fecha o programa ou quando ninguém usa o computador por 5 minutos.
+
+As versões até a 1.0.1 não têm essa aba. Nelas, abra o instalador novo por cima, uma vez.
+
 ## Privacidade e segurança
 
 - A palavra de ativação é reconhecida no próprio computador. O áudio só vai para o serviço de transcrição depois dela.
@@ -48,6 +54,8 @@ npm test
 npm run dist     # gera o instalador em dist/
 npm run export-settings   # salva em Documentos as suas configurações, com as chaves legíveis
 ```
+
+Uma versão no GitHub só chega pela aba **Update** se tiver os três arquivos de `dist/`: o `.exe`, o `.exe.blockmap` e o `latest.yml`. A marca (tag) precisa ser `v` mais a versão do `package.json`.
 
 O arquivo do `export-settings` é só seu. Não coloque em repositórios nem mande para outras pessoas.
 
