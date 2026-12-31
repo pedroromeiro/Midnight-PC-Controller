@@ -19,10 +19,10 @@ const engine = path.join(vendor, "midnight-engine.exe");
 const stamp = path.join(vendor, "engine.version");
 fs.mkdirSync(vendor, { recursive: true });
 
-fs.copyFileSync(
-  path.join(root, "node_modules/open-computer-use/dist/windows/amd64/open-computer-use.exe"),
-  path.join(vendor, "open-computer-use.exe"),
-);
+const hands = path.join(root, "node_modules/open-computer-use/dist/windows/amd64/open-computer-use.exe");
+const copy = path.join(vendor, "open-computer-use.exe");
+// Windows refuses to replace the file while the app is open, even with the same content.
+if (!fs.existsSync(copy) || !fs.readFileSync(copy).equals(fs.readFileSync(hands))) fs.copyFileSync(hands, copy);
 
 const current = fs.existsSync(stamp) ? fs.readFileSync(stamp, "utf8").trim() : null;
 if (current !== OPENCODE.version || !fs.existsSync(engine)) {

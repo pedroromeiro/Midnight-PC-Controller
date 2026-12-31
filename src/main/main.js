@@ -25,6 +25,7 @@ import { EXTENSION_ID, HUB_PORT, RESOURCES, ROOT, loadPairing } from "./config.j
 import { Hub } from "./hub.js";
 import { OpenCodeClient } from "./opencode.js";
 import { ORB_WINDOW, cornerBox, orbBox, placeOrb } from "./orb-place.js";
+import { PANEL, centerPanel, fitPanel, resizePanel, restoreUnder } from "./panel-place.js";
 import { Settings } from "./settings.js";
 import { createStore } from "./store.js";
 import { startTelemetry } from "./telemetry.js";
@@ -35,7 +36,6 @@ import { TTS_PROVIDERS, listVoices, synthesize } from "./voice/tts.js";
 import { createSpeechDetector, createWakeWord } from "./voice/wake-word.js";
 
 const ORIGIN = "midnight://app";
-const PANEL = { width: 1240, height: 760 };
 const TYPES = {
   ".html": "text/html",
   ".js": "text/javascript",
@@ -86,17 +86,20 @@ async function start() {
     return placeOrb(cornerBox(workArea, settings.get("window.corner")), workArea);
   }
 
+  let panel = store.get("panel");
+  let maximized = store.get("maximized", false);
+
   function panelBounds() {
-    const { workArea } = screen.getDisplayMatching(window.getBounds());
-    const width = Math.min(PANEL.width, workArea.width);
-    const height = Math.min(PANEL.height, workArea.height);
-    return {
-      x: Math.round(workArea.x + (workArea.width - width) / 2),
-      y: Math.round(workArea.y + (workArea.height - height) / 2),
-      width,
-      height,
-    };
+    const { workArea } = screen.getDisplayMatching(panel ?? window.getBounds());
+    panel = panel ? fitPanel(panel, workArea) : centerPanel(workArea);
+    return maximized ? workArea : panel;
   }
+
+  // A maximized panel always on top would hide every other window.
+  const applyOnTop = () =>
+    window.setAlwaysOnTop(settings.get("window.onTop") && !(mode === "panel" && maximized));
+
+  const describeMode = () => ({ mode, side, maximized: mode === "panel" && maximized });
 
   function setMode(next, { focus = false } = {}) {
     mode = next;
@@ -107,34 +110,57 @@ async function start() {
       side = place.side;
       window.setBounds(place.bounds);
     }
+    applyOnTop();
     window.setIgnoreMouseEvents(next === "orb", { forward: true });
-    ui({ type: "mode", mode, side });
+    ui({ type: "mode", ...describeMode() });
     if (!shownInitially) return;
     if (focus) window.show();
     else window.showInactive();
   }
 
-  // The renderer only says when to move: the cursor position comes from the
-  // system, which is right even between monitors with different scales.
-  let grabbed = null;
+  function setMaximized(next) {
+    maximized = next;
+    store.set("maximized", next);
+    setMode("panel", { focus: true });
+  }
+
+  // Moves the orb, or moves and resizes the panel. The renderer only says when:
+  // the cursor position comes from the system, which is right even between
+  // monitors with different scales.
+  let held = null;
   const drag = {
-    start() {
-      if (mode !== "orb") return;
-      const cursor = screen.getCursorScreenPoint();
-      const { x, y } = window.getBounds();
-      grabbed = { x: cursor.x - x, y: cursor.y - y };
+    start(edge) {
+      const bounds = mode === "panel" ? panelBounds() : { ...window.getBounds(), ...ORB_WINDOW };
+      held = { cursor: screen.getCursorScreenPoint(), bounds, edge: mode === "panel" ? edge : "" };
     },
     move() {
-      if (!grabbed) return;
+      if (!held) return;
       const cursor = screen.getCursorScreenPoint();
-      window.setBounds({ ...ORB_WINDOW, x: cursor.x - grabbed.x, y: cursor.y - grabbed.y });
+      if (mode === "panel" && maximized) {
+        if (held.edge) return;
+        held = { ...held, cursor, bounds: restoreUnder(cursor, held.bounds, panel) };
+        maximized = false;
+        store.set("maximized", false);
+        applyOnTop();
+        ui({ type: "mode", ...describeMode() });
+      }
+      const [dx, dy] = [cursor.x - held.cursor.x, cursor.y - held.cursor.y];
+      const { bounds, edge } = held;
+      const next = edge ? resizePanel(bounds, edge, dx, dy) : { ...bounds, x: bounds.x + dx, y: bounds.y + dy };
+      // Reading it back from the window would add a rounding error each time.
+      if (mode === "panel") panel = next;
+      window.setBounds(next);
     },
     end() {
-      if (!grabbed) return;
-      grabbed = null;
+      if (!held) return;
+      held = null;
+      if (mode === "panel") {
+        setMode("panel", { focus: true });
+        store.set("panel", panel);
+        return;
+      }
       const { workArea } = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
-      const { box } = placeOrb(orbBox(window.getBounds(), side), workArea);
-      store.set("orb", box);
+      store.set("orb", placeOrb(orbBox(window.getBounds(), side), workArea).box);
       setMode("orb");
     },
   };
@@ -291,7 +317,7 @@ async function start() {
     assistant.followUp = settings.get("listen.followUp");
     assistant.fillers = settings.get("tts.fillers");
     speech.muted = !settings.get("tts.enabled");
-    window.setAlwaysOnTop(settings.get("window.onTop"));
+    applyOnTop();
   }
 
   mkdirSync(dataDir, { recursive: true });
@@ -426,8 +452,7 @@ async function start() {
   };
 
   const snapshot = () => ({
-    mode,
-    side,
+    ...describeMode(),
     state: assistant.state,
     browsers: hub.browsers,
     installed: Boolean(store.get("browsers")?.length),
@@ -460,7 +485,10 @@ async function start() {
     "new-conversation": () => assistant.newConversation(),
     mode: (next) => setMode(next === "panel" ? "panel" : "orb", { focus: next === "panel" }),
     hide: () => window.hide(),
-    drag: (step) => (Object.hasOwn(drag, step) ? drag[step]() : undefined),
+    maximize: () => setMaximized(!maximized),
+    drag: ({ step, edge = "" }) => {
+      if (Object.hasOwn(drag, step) && /^[ns]?[ew]?$/.test(edge)) drag[step](edge);
+    },
     interactive: (active) => {
       if (mode === "orb") window.setIgnoreMouseEvents(!active, { forward: true });
     },

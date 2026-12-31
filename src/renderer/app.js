@@ -53,9 +53,11 @@ function setState(next, busy = false) {
   eclipse.setState(next);
 }
 
-function setMode({ mode, side }) {
+function setMode({ mode, side, maximized }) {
   document.body.dataset.mode = mode;
   document.body.dataset.side = side;
+  document.body.dataset.maximized = maximized;
+  $("maximize").textContent = maximized ? "Restaurar" : "Maximizar";
   // The window goes back to letting clicks through on every mode change.
   interactive = false;
 }
@@ -206,29 +208,43 @@ midnight.onMessage((message) => handlers[message.type]?.(message));
 
 // ---- Controls ----
 
-// In orb mode the button is also the handle: a click opens the panel, a drag
-// moves the window.
+// The title bar moves the panel, its edges resize it, and in orb mode the button
+// moves the orb. Below this distance it is still a click.
 const DRAG_DISTANCE = 5;
 let press = null;
 let dragged = false;
-$("talk").addEventListener("pointerdown", (event) => {
-  dragged = false;
-  if (event.button !== 0 || document.body.dataset.mode !== "orb") return;
-  press = { x: event.screenX, y: event.screenY };
-  $("talk").setPointerCapture(event.pointerId);
-  request("drag", "start");
-});
-$("talk").addEventListener("pointermove", (event) => {
-  if (!press) return;
-  dragged ||= Math.hypot(event.screenX - press.x, event.screenY - press.y) > DRAG_DISTANCE;
-  if (dragged) request("drag", "move");
-});
-for (const type of ["pointerup", "pointercancel"]) {
-  $("talk").addEventListener(type, () => {
-    if (press && dragged) request("drag", "end");
-    press = null;
+function makeHandle(element, { edge = "", accepts }) {
+  element.addEventListener("pointerdown", (event) => {
+    dragged = false;
+    if (event.button !== 0 || !accepts(event)) return;
+    press = { x: event.screenX, y: event.screenY };
+    element.setPointerCapture(event.pointerId);
+    request("drag", { step: "start", edge });
   });
+  element.addEventListener("pointermove", (event) => {
+    if (!press) return;
+    dragged ||= Math.hypot(event.screenX - press.x, event.screenY - press.y) > DRAG_DISTANCE;
+    if (dragged) request("drag", { step: "move" });
+  });
+  for (const type of ["pointerup", "pointercancel"]) {
+    element.addEventListener(type, () => {
+      if (press && dragged) request("drag", { step: "end" });
+      press = null;
+    });
+  }
 }
+const onBar = (event) => !event.target.closest("button, select, label");
+makeHandle($("talk"), { accepts: () => document.body.dataset.mode === "orb" });
+makeHandle($("bar"), { accepts: onBar });
+for (const edge of ["n", "s", "e", "w", "ne", "nw", "se", "sw"]) {
+  const handle = document.createElement("div");
+  handle.className = "edge";
+  handle.dataset.edge = edge;
+  document.body.append(handle);
+  makeHandle(handle, { edge, accepts: () => true });
+}
+$("bar").addEventListener("dblclick", (event) => onBar(event) && request("maximize"));
+$("maximize").addEventListener("click", () => request("maximize"));
 $("talk").addEventListener("click", () => {
   if (dragged) return;
   if (document.body.dataset.mode === "orb") request("mode", "panel");

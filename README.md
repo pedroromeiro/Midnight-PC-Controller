@@ -21,6 +21,8 @@ Para remover, use **Configurações do Windows > Aplicativos > Aplicativos insta
 | Abrir ou recolher o painel | `Ctrl+Alt+H` |
 | Parar tudo | `Ctrl+Alt+X` |
 | Mover o núcleo recolhido | Arraste para qualquer lugar da tela |
+| Mudar o tamanho do painel | Arraste uma borda ou um canto |
+| Maximizar ou restaurar | Botão no topo ou dois cliques na barra |
 
 Os atalhos, a palavra e quase todo o resto mudam na engrenagem do painel. Em **Geral** você exporta e importa as configurações.
 

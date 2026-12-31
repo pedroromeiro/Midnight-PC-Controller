@@ -5,6 +5,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { AI_PROVIDERS, checkAI, missingForAI, openCodeConfig, pickModel } from "../src/main/ai.js";
 import { ORB_WINDOW, cornerBox, orbBox, placeOrb } from "../src/main/orb-place.js";
+import { PANEL_MIN, centerPanel, fitPanel, resizePanel, restoreUnder } from "../src/main/panel-place.js";
 import { Settings } from "../src/main/settings.js";
 
 const cipher = {
@@ -125,4 +126,22 @@ test("o núcleo arrastado fica inteiro na tela, com a legenda para dentro", () =
   const moved = placeOrb({ x: -900, y: 300 }, second);
   assert.equal(moved.side, "right");
   assert.deepEqual(orbBox(moved.bounds, moved.side), moved.box);
+});
+
+test("redimensiona pela borda puxada e respeita o tamanho mínimo", () => {
+  const panel = { x: 100, y: 100, width: 1240, height: 760 };
+  assert.deepEqual(resizePanel(panel, "se", 50, -20), { x: 100, y: 100, width: 1290, height: 740 });
+  assert.deepEqual(resizePanel(panel, "nw", 40, 30), { x: 140, y: 130, width: 1200, height: 730 });
+  assert.deepEqual(resizePanel(panel, "w", 5000, 0), { x: 100 + 1240 - PANEL_MIN.width, y: 100, width: PANEL_MIN.width, height: 760 });
+  assert.deepEqual(resizePanel(panel, "n", 0, 5000).y, 100 + 760 - PANEL_MIN.height);
+});
+
+test("o painel volta com a barra de título ao alcance", () => {
+  const area = { x: 1707, y: 235, width: 1536, height: 817 };
+  assert.deepEqual(centerPanel(area), { x: 1855, y: 264, width: 1240, height: 760 });
+  const lost = fitPanel({ x: -4000, y: -900, width: 1240, height: 3000 }, area);
+  assert.deepEqual(lost, { x: 1707 + 200 - 1240, y: 235, width: 1240, height: 817 });
+  assert.equal(fitPanel({ x: 0, y: 0, width: 1240, height: 760 }, { x: 0, y: 0, width: 640, height: 400 }).width, 640);
+  const restored = restoreUnder({ x: 1707 + 768, y: 240 }, area, { width: 1000, height: 600 });
+  assert.deepEqual(restored, { x: 1707 + 768 - 500, y: 235, width: 1000, height: 600 });
 });
