@@ -63,7 +63,7 @@ async function start() {
   const problems = [];
 
   serveInterface();
-  const window = createWindow(settings.get("window.onTop"));
+  const window = createWindow();
   let mode = "panel";
   let shownInitially = false;
 
@@ -96,8 +96,15 @@ async function start() {
   }
 
   // A maximized panel always on top would hide every other window.
-  const applyOnTop = () =>
-    window.setAlwaysOnTop(settings.get("window.onTop") && !(mode === "panel" && maximized));
+  const wantsOnTop = () => settings.get("window.onTop") && !(mode === "panel" && maximized);
+  // The default level puts the window right behind the taskbar, and it stops being
+  // on top in computers where the taskbar itself is not.
+  const applyOnTop = () => window.setAlwaysOnTop(wantsOnTop(), "screen-saver");
+  // Other programs can also take the window out of the top.
+  const keepOnTop = setInterval(() => {
+    if (wantsOnTop() && window.isVisible() && !window.isAlwaysOnTop()) applyOnTop();
+  }, 2000);
+  window.on("closed", () => clearInterval(keepOnTop));
 
   const describeMode = () => ({ mode, side, maximized: mode === "panel" && maximized });
 
@@ -610,7 +617,7 @@ function serveInterface() {
   );
 }
 
-function createWindow(alwaysOnTop) {
+function createWindow() {
   const window = new BrowserWindow({
     ...PANEL,
     show: false,
@@ -619,7 +626,6 @@ function createWindow(alwaysOnTop) {
     resizable: false,
     maximizable: false,
     fullscreenable: false,
-    alwaysOnTop,
     hasShadow: false,
     title: "Midnight APX",
     icon: path.join(ROOT, "assets", "icon.png"),
