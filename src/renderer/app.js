@@ -370,7 +370,10 @@ preferences.load(initial);
 applySettings(initial.values);
 showModels(initial.models);
 initial.problems.forEach(showProblem);
-if (initial.needsSetup) preferences.open("ai");
+if (initial.needsSetup) {
+  preferences.open("ai");
+  document.querySelector("#settings-page input[type=password]")?.focus();
+}
 
 if (navigator.getBattery) {
   const battery = await navigator.getBattery();

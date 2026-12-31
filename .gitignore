@@ -1,6 +1,6 @@
 node_modules/
 vendor/
-dist/
+dist*/
 extension/pairing.json
 agent/memory/
 agent/opencode.jsonc

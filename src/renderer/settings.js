@@ -270,7 +270,7 @@ export class Preferences {
       rows: 4,
       maxLength: 4000,
       value: this.#value("ai.instructions"),
-      placeholder: "Exemplo: me chame de Pedro e seja bem direto.",
+      placeholder: "Exemplo: me chame de Ana e seja bem direto.",
       onchange: () => this.#save("ai.instructions", instructions.value),
     });
     return [
