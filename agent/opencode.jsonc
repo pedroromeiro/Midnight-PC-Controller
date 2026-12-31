@@ -1,0 +1,36 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "default_agent": "midnight",
+  "instructions": ["memory/*.md"],
+  "mcp": {
+    "servers": {
+      "pc": {
+        "type": "local",
+        "command": [
+          "node",
+          "../mcp/pc-server.js",
+          "/mnt/c/Users/conta/AppData/Roaming/npm/node_modules/open-computer-use/dist/windows/amd64/open-computer-use.exe",
+          "mcp",
+        ],
+        "cwd": ".",
+        "environment": {
+          "OPEN_COMPUTER_USE_WINDOWS_ALLOW_APP_LAUNCH": "1",
+          "OPEN_COMPUTER_USE_ALLOW_GLOBAL_POINTER_FALLBACKS": "1",
+          // Sem isto, o WSL não repassa as variáveis acima para o programa do Windows.
+          "WSLENV": "OPEN_COMPUTER_USE_WINDOWS_ALLOW_APP_LAUNCH:OPEN_COMPUTER_USE_ALLOW_GLOBAL_POINTER_FALLBACKS",
+        },
+        "codemode": false,
+      },
+      "chrome": {
+        "type": "local",
+        "command": ["node", "../mcp/chrome-server.js"],
+        "cwd": ".",
+        "codemode": false,
+        "protocol": "legacy",
+      },
+      // Vindos da configuração global: o primeiro repetiria "pc" e o segundo não é usado aqui.
+      "open-computer-use": { "type": "local", "command": ["true"], "disabled": true },
+      "rea": { "type": "local", "command": ["true"], "disabled": true },
+    },
+  },
+}

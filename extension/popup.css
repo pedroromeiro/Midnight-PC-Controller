@@ -1,0 +1,63 @@
+:root {
+  color-scheme: dark;
+  --corona: #ff6b6b;
+}
+
+body[data-status="online"] {
+  --corona: #a9b8ff;
+}
+
+body[data-status="paused"] {
+  --corona: #5a6690;
+}
+
+body {
+  margin: 0;
+  width: 264px;
+  background: #070a16;
+  color: #e6ecff;
+  font: 14px/1.45 "Segoe UI", system-ui, sans-serif;
+}
+
+main {
+  display: grid;
+  justify-items: center;
+  padding: 28px 20px 18px;
+  text-align: center;
+}
+
+.moon {
+  width: 64px;
+  height: 64px;
+  border-radius: 50%;
+  background: #05070f;
+  box-shadow:
+    0 0 0 1px var(--corona),
+    0 0 26px 4px color-mix(in srgb, var(--corona) 55%, transparent);
+}
+
+h1 {
+  margin: 20px 0 2px;
+  font-size: 16px;
+  font-weight: 600;
+}
+
+p {
+  margin: 0;
+  color: #a3afd4;
+}
+
+label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 20px;
+  padding: 10px 4px 0;
+  cursor: pointer;
+}
+
+input {
+  width: 18px;
+  height: 18px;
+  accent-color: #8b7bff;
+}

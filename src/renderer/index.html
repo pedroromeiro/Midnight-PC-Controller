@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; connect-src 'self'"
+    />
+    <title>Midnight APX</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body data-mode="panel" data-state="offline">
+    <header class="bar">
+      <h1>Midnight APX</h1>
+      <div class="model">
+        <label for="model">Modelo</label>
+        <select id="model"></select>
+      </div>
+      <nav>
+        <button id="new" type="button">Nova conversa</button>
+        <button id="wake" type="button" aria-pressed="true">Ouvir “Midnight”</button>
+        <button id="voice" type="button" aria-pressed="true">Voz</button>
+        <button id="shrink" type="button">Recolher</button>
+        <button id="hide" type="button">Ocultar</button>
+      </nav>
+    </header>
+
+    <section class="talk" aria-label="Conversa">
+      <h2>Conversa</h2>
+      <ol id="messages" tabindex="0"></ol>
+      <p class="empty" id="messages-empty">
+        Diga “Midnight” e faça um pedido, como “abre o YouTube” ou “me lembra de beber água em uma hora”.
+      </p>
+    </section>
+
+    <section class="core" aria-label="Midnight">
+      <div class="sky">
+        <canvas id="dial" aria-hidden="true"></canvas>
+        <canvas id="eclipse" aria-hidden="true"></canvas>
+        <button id="talk" type="button" data-hit aria-label="Falar com o Midnight">
+          <time id="clock"></time>
+        </button>
+      </div>
+      <div class="caption">
+        <p id="state" role="status">Conectando</p>
+        <p id="caption"></p>
+        <div id="permission" data-hit hidden>
+          <p id="permission-text"></p>
+          <button id="permission-allow" type="button">Permitir uma vez</button>
+          <button id="permission-deny" type="button">Negar</button>
+        </div>
+        <button id="stop" type="button" data-hit hidden>Parar</button>
+      </div>
+      <form id="compose">
+        <input id="text" type="text" autocomplete="off" placeholder="Escreva um pedido" aria-label="Escreva um pedido" />
+        <button type="submit">Enviar</button>
+      </form>
+    </section>
+
+    <aside class="side">
+      <section class="log" aria-label="Ações">
+        <h2>Ações</h2>
+        <ol id="actions" tabindex="0"></ol>
+        <p class="empty" id="actions-empty">Tudo que o Midnight fizer no computador aparece aqui.</p>
+      </section>
+      <section aria-label="Conexões">
+        <h2>Conexões</h2>
+        <ul class="links">
+          <li id="link-opencode">OpenCode<span></span></li>
+          <li id="link-microphone">Microfone<span></span></li>
+          <li id="link-chrome">Chrome<span></span></li>
+        </ul>
+        <div id="chrome-help" hidden>
+          <p>Em <b>chrome://extensions</b>, ative o modo do desenvolvedor, clique em “Carregar sem compactação” e escolha a pasta da extensão.</p>
+          <button id="open-extension" type="button">Abrir pasta da extensão</button>
+        </div>
+      </section>
+      <section aria-label="Computador">
+        <h2>Computador</h2>
+        <dl class="gauges">
+          <div id="gauge-cpu"><dt>Processador</dt><dd></dd><meter min="0" max="100"></meter></div>
+          <div id="gauge-memory"><dt>Memória</dt><dd></dd><meter min="0" max="100"></meter></div>
+          <div id="gauge-gpu" hidden><dt>Placa de vídeo</dt><dd></dd><meter min="0" max="100"></meter></div>
+          <div id="gauge-battery" hidden><dt>Bateria</dt><dd></dd><meter min="0" max="100"></meter></div>
+        </dl>
+      </section>
+    </aside>
+
+    <p id="problem" role="alert" data-hit hidden></p>
+    <script type="module" src="app.js"></script>
+  </body>
+</html>

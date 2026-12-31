@@ -1,0 +1,321 @@
+// Conversation state: joins voice turns, OpenCode events and speech, and tells
+// the HUD what is going on.
+
+import { EventEmitter } from "node:events";
+import { describeTool, needsScreen } from "./labels.js";
+
+const ACK_DELAY_MS = 3500;
+const ACKS = ["Certo.", "Um instante.", "Já vejo isso.", "Deixa comigo."];
+const PREROLL_CHUNKS = 6;
+
+export class Assistant extends EventEmitter {
+  #turn = null;
+  #running = new Set();
+  #tools = new Map();
+  #permissions = new Map();
+  #preroll = [];
+  #ackTimer = null;
+  #ackIndex = 0;
+  #state = "offline";
+  #spokenTurn = false;
+  #lastText = "";
+  #opening = null;
+
+  constructor({ client, speech, startTurn, wakeWord, cancelBrowser, store }) {
+    super();
+    Object.assign(this, { client, speech, startTurn, wakeWord, cancelBrowser, store });
+    this.sessionID = null;
+    this.wakeEnabled = true;
+
+    // One at a time: checking who owns a session is asynchronous.
+    let events = Promise.resolve();
+    client.on("event", (event) => {
+      events = events
+        .then(() => this.#onEvent(event))
+        .catch((err) => this.emit("ui", { type: "problem", message: err.message }));
+    });
+    client.on("online", (online) => void this.#onOnline(online));
+    client.on("problem", (message) => this.emit("ui", { type: "problem", message }));
+    speech.on("active", (active) => {
+      this.#refresh();
+      if (!active) this.#maybeFollowUp();
+    });
+    speech.on("problem", (message) => this.emit("ui", { type: "problem", message }));
+  }
+
+  get state() {
+    return this.#state;
+  }
+
+  get permissions() {
+    return [...this.#permissions.values()];
+  }
+
+  // ---- Connection ----
+
+  async #onOnline(online) {
+    if (!online) {
+      this.#running.clear();
+      this.#tools.clear();
+    }
+    this.#refresh();
+    if (!online) return;
+    try {
+      const saved = this.store.get("sessionID");
+      if (saved && (await this.client.sessionExists(saved))) {
+        this.sessionID = saved;
+        const model = this.store.get("model");
+        if (model) await this.client.setModel(model, saved);
+        this.emit("ui", { type: "history", messages: await this.client.history(saved) });
+      }
+    } catch (err) {
+      this.emit("ui", { type: "problem", message: err.message });
+    }
+  }
+
+  async #session() {
+    if (this.sessionID) return this.sessionID;
+    this.#opening ??= this.client.createSession().finally(() => (this.#opening = null));
+    this.sessionID = await this.#opening;
+    this.store.set("sessionID", this.sessionID);
+    return this.sessionID;
+  }
+
+  async newConversation() {
+    await this.stop();
+    this.sessionID = null;
+    this.store.set("sessionID", null);
+    this.emit("ui", { type: "history", messages: [] });
+  }
+
+  async setModel(reference) {
+    await this.client.setModel(reference, this.sessionID);
+    this.store.set("model", reference);
+  }
+
+  // ---- Input ----
+
+  async send(text, { spoken = false } = {}) {
+    const message = text.trim();
+    if (!message) return;
+    this.speech.stop();
+    this.#spokenTurn = spoken;
+    this.#lastText = "";
+    try {
+      await this.client.prompt(await this.#session(), message);
+      this.#scheduleAck();
+    } catch (err) {
+      this.emit("ui", { type: "problem", message: err.message });
+    }
+  }
+
+  microphone(chunk) {
+    if (this.#turn) {
+      this.#turn.write(chunk);
+      return;
+    }
+    this.#preroll.push(chunk);
+    if (this.#preroll.length > PREROLL_CHUNKS) this.#preroll.shift();
+    if (this.wakeEnabled && this.wakeWord?.detect(chunk)) this.listen({ preroll: this.#preroll });
+  }
+
+  toggleTalk() {
+    if (this.#turn) this.#turn.finish();
+    else this.listen();
+  }
+
+  listen({ preroll = [], followUp = false } = {}) {
+    if (this.#turn) return;
+    if (!this.client.online) {
+      this.emit("ui", { type: "problem", message: "Ainda estou me conectando ao OpenCode." });
+      return;
+    }
+    this.speech.stop();
+    let turn;
+    try {
+      turn = this.startTurn({ preroll: [...preroll] });
+    } catch (err) {
+      this.emit("ui", { type: "problem", message: err.message });
+      return;
+    }
+    this.#turn = turn;
+    this.#preroll = [];
+    this.emit("ui", { type: "listening", followUp });
+    turn.on("interim", (text) => this.emit("ui", { type: "hearing", text }));
+    turn.on("done", (text) => {
+      this.#closeTurn();
+      if (text) void this.send(text, { spoken: true });
+    });
+    turn.on("failed", (message) => {
+      this.#closeTurn();
+      this.emit("ui", { type: "problem", message });
+    });
+    this.#refresh();
+  }
+
+  #closeTurn() {
+    this.#turn = null;
+    this.emit("ui", { type: "listened" });
+    this.#refresh();
+  }
+
+  // A reply that ends in a question reopens the microphone, so the user can
+  // answer without repeating the wake word.
+  #maybeFollowUp() {
+    if (!this.#spokenTurn || this.#turn || this.#running.size) return;
+    if (!/\?\s*$/.test(this.#lastText)) return;
+    this.#lastText = "";
+    this.listen({ followUp: true });
+  }
+
+  #scheduleAck() {
+    clearTimeout(this.#ackTimer);
+    if (!this.#spokenTurn) return;
+    this.#ackTimer = setTimeout(() => {
+      if (!this.#running.size || this.speech.active || this.#turn) return;
+      this.speech.say(ACKS[this.#ackIndex++ % ACKS.length]);
+    }, ACK_DELAY_MS);
+  }
+
+  // ---- Emergency stop ----
+
+  async stop() {
+    clearTimeout(this.#ackTimer);
+    this.#spokenTurn = false;
+    this.#turn?.cancel();
+    this.speech.stop();
+    this.cancelBrowser();
+    const sessions = new Set([...this.#running, this.sessionID].filter(Boolean));
+    const results = await Promise.allSettled([...sessions].map((id) => this.client.interrupt(id)));
+    if (results.some((result) => result.status === "rejected")) {
+      this.emit("ui", { type: "problem", message: "Não consegui interromper o OpenCode." });
+    }
+    this.emit("ui", { type: "halted" });
+  }
+
+  async replyPermission(id, decision) {
+    const request = this.#permissions.get(id);
+    if (request) await this.client.replyPermission(request.sessionID, id, decision);
+  }
+
+  // ---- OpenCode events ----
+
+  async #onEvent({ type, data }) {
+    const sessionID = data?.sessionID;
+    if (!sessionID || !HANDLED.has(type)) return;
+    if (sessionID !== this.sessionID && !(await this.client.owns(sessionID))) return;
+
+    switch (type) {
+      case "session.execution.started":
+        this.#running.add(sessionID);
+        break;
+      case "session.execution.succeeded":
+      case "session.execution.interrupted":
+      case "session.execution.failed":
+        this.#running.delete(sessionID);
+        this.#tools.clear();
+        clearTimeout(this.#ackTimer);
+        if (type.endsWith("failed")) {
+          const message = data.error?.message ?? "erro desconhecido";
+          this.emit("ui", { type: "problem", message: `O modelo falhou: ${message}` });
+          if (this.#spokenTurn) this.speech.say("Tive um problema para concluir isso.");
+        }
+        this.emit("ui", { type: "settled" });
+        if (!this.speech.active) this.#maybeFollowUp();
+        break;
+      case "session.inbox.enqueued":
+        if (data.item?.type === "user") {
+          this.emit("ui", { type: "message", id: data.inboxID, role: "user", text: data.item.payload.text });
+        }
+        break;
+      case "session.text.delta":
+        clearTimeout(this.#ackTimer);
+        this.speech.feed(this.#textKey(data), data.delta);
+        this.emit("ui", { type: "delta", id: this.#textKey(data), delta: data.delta });
+        break;
+      case "session.text.ended":
+        this.#lastText = data.text;
+        this.speech.finish(this.#textKey(data));
+        this.emit("ui", { type: "message", id: this.#textKey(data), role: "assistant", text: data.text });
+        break;
+      case "session.tool.input.started":
+        clearTimeout(this.#ackTimer);
+        this.#tools.set(data.id, { name: data.name, started: Date.now() });
+        break;
+      case "session.tool.called": {
+        const tool = this.#tools.get(data.id);
+        if (!tool) break;
+        if (needsScreen(tool.name, data.input)) this.emit("needs-screen");
+        this.emit("ui", {
+          type: "action",
+          id: data.id,
+          label: describeTool(tool.name, data.input),
+          status: "running",
+        });
+        break;
+      }
+      case "session.tool.success":
+      case "session.tool.failed": {
+        const tool = this.#tools.get(data.id);
+        this.#tools.delete(data.id);
+        this.emit("ui", {
+          type: "action",
+          id: data.id,
+          status: type.endsWith("failed") ? "failed" : "done",
+          ms: tool ? Date.now() - tool.started : null,
+          error: data.error?.message,
+        });
+        break;
+      }
+      case "permission.asked":
+        this.#permissions.set(data.id, {
+          id: data.id,
+          sessionID,
+          action: data.action,
+          resources: data.resources,
+        });
+        this.emit("ui", { type: "permissions", requests: this.permissions });
+        this.speech.say("Preciso da sua autorização. Veja na tela.");
+        break;
+      case "permission.replied":
+        this.#permissions.delete(data.requestID);
+        this.emit("ui", { type: "permissions", requests: this.permissions });
+        break;
+    }
+    this.#refresh();
+  }
+
+  #textKey(data) {
+    return `${data.assistantMessageID}:${data.ordinal}`;
+  }
+
+  #refresh() {
+    let state = "idle";
+    if (this.#turn) state = "listening";
+    else if (!this.client.online) state = "offline";
+    else if (this.speech.active) state = "speaking";
+    else if (this.#tools.size) state = "acting";
+    else if (this.#running.size) state = "thinking";
+    const busy = this.#running.size > 0;
+    if (state === this.#state && busy === this.busy) return;
+    this.#state = state;
+    this.busy = busy;
+    this.emit("ui", { type: "state", state, busy });
+  }
+}
+
+const HANDLED = new Set([
+  "session.execution.started",
+  "session.execution.succeeded",
+  "session.execution.interrupted",
+  "session.execution.failed",
+  "session.inbox.enqueued",
+  "session.text.delta",
+  "session.text.ended",
+  "session.tool.input.started",
+  "session.tool.called",
+  "session.tool.success",
+  "session.tool.failed",
+  "permission.asked",
+  "permission.replied",
+]);
