@@ -1,6 +1,8 @@
 # Midnight APX
 
-Assistente pessoal por voz para Windows. Você diz a palavra de ativação, faz um pedido e ele age no computador e no Chrome.
+Assistente pessoal por voz para Windows. Você diz a palavra de ativação, faz um pedido e ele age no computador e nos navegadores.
+
+**[Baixar o instalador](https://github.com/pedroromeiro/Midnight-PC-Controller/releases/latest)** (Windows 64 bits)
 
 ## Instalar
 
@@ -46,6 +48,8 @@ npm test
 npm run dist     # gera o instalador em dist/
 npm run export-settings   # salva em Documentos as suas configurações, com as chaves legíveis
 ```
+
+O arquivo do `export-settings` é só seu. Não coloque em repositórios nem mande para outras pessoas.
 
 | Pasta | Conteúdo |
 | --- | --- |
