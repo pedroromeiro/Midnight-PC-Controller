@@ -4,16 +4,14 @@
 
 import { EventEmitter } from "node:events";
 import WebSocket from "ws";
+import { splitWakeWord } from "./keywords.js";
 
 const HOST = "generativelanguage.googleapis.com";
 const CONNECT_TIMEOUT_MS = 10000;
 const NO_SPEECH_MS = 8000;
-const SETTLE_MS = 1100;
-const STALLED_MS = 2500;
+const STALLED_EXTRA_MS = 1400;
 const FLUSH_MS = 3000;
 const MAX_TURN_MS = 90000;
-
-const WAKE_PREFIX = /^\s*(?:(?:hey|ei|oi|ok|okay|olá)[\s,]*)?mid\s?night\b[\s,.!?:;-]*/i;
 
 export function buildLiveUrl(apiKey) {
   return `wss://${HOST}/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=${encodeURIComponent(apiKey)}`;
@@ -29,12 +27,8 @@ export function buildLiveSetup(model, language) {
   };
 }
 
-export function stripWakeWord(text) {
-  return text.replace(WAKE_PREFIX, "").trim();
-}
-
 /** One spoken turn. Emits "interim" (text), then "done" (text) or "failed" (message) once. */
-export class Turn extends EventEmitter {
+export class LiveTurn extends EventEmitter {
   #socket;
   #ready = false;
   #ended = false;
@@ -45,8 +39,10 @@ export class Turn extends EventEmitter {
   #timer = null;
   #limits = [];
 
-  constructor({ url, setup, preroll = [], WebSocketImpl = WebSocket }) {
+  constructor({ url, setup, preroll = [], wakeWord, pauseMs, WebSocketImpl = WebSocket }) {
     super();
+    this.wakeWord = wakeWord;
+    this.pauseMs = pauseMs;
     this.#queue.push(...preroll);
     this.#socket = new WebSocketImpl(url);
     this.#socket.binaryType = "arraybuffer";
@@ -65,7 +61,15 @@ export class Turn extends EventEmitter {
   }
 
   get text() {
-    return stripWakeWord([...this.#final, this.#interim].filter(Boolean).join(" "));
+    return this.#split().text;
+  }
+
+  get heardWakeWord() {
+    return this.#split().found;
+  }
+
+  #split() {
+    return splitWakeWord([...this.#final, this.#interim].filter(Boolean).join(" "), this.wakeWord);
   }
 
   write(chunk) {
@@ -77,6 +81,11 @@ export class Turn extends EventEmitter {
   finish() {
     if (this.#ended || this.#flushing) return;
     this.#flushing = true;
+    if (!this.#ready) return clearTimeout(this.#timer);
+    this.#flush();
+  }
+
+  #flush() {
     this.#send({ realtimeInput: { audioStreamEnd: true } });
     this.#wait(FLUSH_MS, () => this.#end());
   }
@@ -98,7 +107,7 @@ export class Turn extends EventEmitter {
     if (message.setupComplete) {
       this.#ready = true;
       for (const chunk of this.#queue.splice(0)) this.#sendAudio(chunk);
-      if (this.#flushing) this.#send({ realtimeInput: { audioStreamEnd: true } });
+      if (this.#flushing) this.#flush();
       return;
     }
     const content = message.serverContent;
@@ -106,7 +115,7 @@ export class Turn extends EventEmitter {
     if (interim) {
       this.#interim = interim;
       this.emit("interim", this.text);
-      if (!this.#flushing) this.#wait(STALLED_MS, () => this.finish());
+      if (!this.#flushing) this.#wait(this.pauseMs + STALLED_EXTRA_MS, () => this.finish());
     }
     if (content?.inputTranscription) {
       const text = (content.inputTranscription.text || "").trim();
@@ -115,7 +124,7 @@ export class Turn extends EventEmitter {
       if (this.#flushing) return this.#end();
       this.emit("interim", this.text);
       // Only the wake word so far: keep waiting for the request itself.
-      this.#wait(this.text ? SETTLE_MS : NO_SPEECH_MS, () => this.#end());
+      this.#wait(this.text ? this.pauseMs : NO_SPEECH_MS, () => this.#end());
     }
   }
 

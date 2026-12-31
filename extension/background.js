@@ -2,34 +2,77 @@ import { act, snapshot } from "./page.js";
 
 const RETRY_ALARM = "reconnect";
 const KEEPALIVE_MS = 20000;
+const RETRY_MS = 4000;
 const LOAD_TIMEOUT_MS = 15000;
-// Sent by the app when another Chrome profile takes over the connection.
+// Sent by the app when a copy of this same profile takes over the connection.
 const REPLACED = 4409;
 
 let socket = null;
 let keepalive = null;
 let status = "offline";
+let connecting = false;
 
 // ---- Connection ----
 
+// Several browsers can be connected at once, so each one says who it is.
+async function identity() {
+  const { id = crypto.randomUUID() } = await chrome.storage.local.get("id");
+  await chrome.storage.local.set({ id });
+  const brands = navigator.userAgentData?.brands.map(({ brand }) => brand) ?? [];
+  const browser = brands.find((brand) => !/^chromium$|not.*brand/i.test(brand)) ?? "Chromium";
+  return { id, browser };
+}
+
+// The app replaces the files when it is updated. Reloading once per version is
+// enough, and never loops when this copy comes from another folder.
+async function updateTo(version) {
+  if (!version || version === chrome.runtime.getManifest().version) return;
+  const { reloadedFor } = await chrome.storage.local.get("reloadedFor");
+  if (reloadedFor === version) return;
+  await chrome.storage.local.set({ reloadedFor: version });
+  chrome.runtime.reload();
+}
+
+// Asking first is quieter: the browser reports every failed WebSocket as an
+// error of the extension, and the app being closed is not one.
+async function appIsOpen(port) {
+  try {
+    await fetch(`http://127.0.0.1:${port}/`, { mode: "no-cors", cache: "no-store" });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 async function connect() {
+  if (socket || connecting) return;
+  connecting = true;
+  try {
+    await open();
+  } finally {
+    connecting = false;
+  }
+}
+
+async function open() {
   const { enabled = true } = await chrome.storage.local.get("enabled");
   if (!enabled) return setStatus("paused");
-  if (socket) return;
   let pairing;
   try {
     pairing = await (await fetch(chrome.runtime.getURL("pairing.json"))).json();
   } catch {
     return setStatus("unpaired");
   }
-  if (socket) return;
+  if (!(await appIsOpen(pairing.port))) return setStatus("offline");
+  const who = await identity();
   const current = new WebSocket(`ws://127.0.0.1:${pairing.port}`);
   socket = current;
-  current.onopen = () => current.send(JSON.stringify({ type: "hello", role: "extension", token: pairing.token }));
+  current.onopen = () => current.send(JSON.stringify({ type: "hello", role: "extension", token: pairing.token, ...who }));
   current.onmessage = ({ data }) => {
     const message = JSON.parse(data);
     if (message.type === "welcome") {
       setStatus("online");
+      void updateTo(message.version);
       // Traffic keeps the service worker alive while the app is open.
       keepalive = setInterval(() => current.send('{"type":"ping"}'), KEEPALIVE_MS);
     } else if (message.type === "command") {
@@ -53,9 +96,12 @@ function setStatus(next) {
 }
 
 chrome.alarms.create(RETRY_ALARM, { periodInMinutes: 0.5 });
-chrome.alarms.onAlarm.addListener(() => {
+const retry = () => {
   if (status !== "replaced") void connect();
-});
+};
+// The alarm wakes this worker up, and the interval finds the app soon after it opens.
+chrome.alarms.onAlarm.addListener(retry);
+setInterval(retry, RETRY_MS);
 chrome.runtime.onStartup.addListener(() => void connect());
 chrome.runtime.onInstalled.addListener(() => void connect());
 chrome.runtime.onMessage.addListener((message, sender, reply) => {
@@ -71,6 +117,9 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
       socket?.close();
     });
   }
+});
+chrome.windows.onFocusChanged.addListener((windowId) => {
+  if (windowId !== chrome.windows.WINDOW_ID_NONE && status === "online") socket?.send('{"type":"focus"}');
 });
 void connect();
 
@@ -89,7 +138,7 @@ async function run(origin, { id, command, args }) {
 
 function explain(message) {
   if (/Cannot access|cannot be scripted|extensions gallery|chrome:\/\//i.test(message)) {
-    return "O Chrome não permite que extensões controlem esta página. Use as ferramentas do PC.";
+    return "O navegador não permite que extensões controlem esta página. Use as ferramentas do PC.";
   }
   if (/No tab with id/i.test(message)) return "Essa aba não existe mais. Liste as abas com chrome_tabs.";
   return message;
@@ -99,7 +148,7 @@ async function pickTab(id) {
   if (id !== undefined) return chrome.tabs.get(id);
   const [active] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
   const tab = active ?? (await chrome.tabs.query({ active: true }))[0];
-  if (!tab) throw new Error("Não há nenhuma aba aberta no Chrome.");
+  if (!tab) throw new Error("Não há nenhuma aba aberta no navegador.");
   return tab;
 }
 

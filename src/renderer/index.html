@@ -18,10 +18,16 @@
       </div>
       <nav>
         <button id="new" type="button">Nova conversa</button>
-        <button id="wake" type="button" aria-pressed="true">Ouvir “Midnight”</button>
+        <button id="wake" type="button" aria-pressed="true">Ouvir “<span class="wake-word">Midnight</span>”</button>
         <button id="voice" type="button" aria-pressed="true">Voz</button>
         <button id="shrink" type="button">Recolher</button>
         <button id="hide" type="button">Ocultar</button>
+        <button id="gear" type="button" class="icon" aria-label="Configurações" title="Configurações">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="12" cy="12" r="3" />
+            <path d="M10.1 5.3L10.4 2.7L13.6 2.7L13.9 5.3L15.5 5.9L17.4 4.3L19.7 6.6L18.1 8.5L18.7 10.1L21.3 10.4L21.3 13.6L18.7 13.9L18.1 15.5L19.7 17.4L17.4 19.7L15.5 18.1L13.9 18.7L13.6 21.3L10.4 21.3L10.1 18.7L8.5 18.1L6.6 19.7L4.3 17.4L5.9 15.5L5.3 13.9L2.7 13.6L2.7 10.4L5.3 10.1L5.9 8.5L4.3 6.6L6.6 4.3L8.5 5.9Z" />
+          </svg>
+        </button>
       </nav>
     </header>
 
@@ -29,7 +35,7 @@
       <h2>Conversa</h2>
       <ol id="messages" tabindex="0"></ol>
       <p class="empty" id="messages-empty">
-        Diga “Midnight” e faça um pedido, como “abre o YouTube” ou “me lembra de beber água em uma hora”.
+        Diga “<span class="wake-word">Midnight</span>” e faça um pedido, como “abre o YouTube” ou “me lembra de beber água em uma hora”.
       </p>
     </section>
 
@@ -46,6 +52,7 @@
         <p id="caption"></p>
         <div id="permission" data-hit hidden>
           <p id="permission-text"></p>
+          <p id="permission-detail" tabindex="0"></p>
           <button id="permission-allow" type="button">Permitir uma vez</button>
           <button id="permission-deny" type="button">Negar</button>
         </div>
@@ -66,14 +73,11 @@
       <section aria-label="Conexões">
         <h2>Conexões</h2>
         <ul class="links">
-          <li id="link-opencode">OpenCode<span></span></li>
+          <li id="link-ai">Inteligência<span></span></li>
           <li id="link-microphone">Microfone<span></span></li>
-          <li id="link-chrome">Chrome<span></span></li>
+          <li id="link-chrome">Navegador<span></span></li>
         </ul>
-        <div id="chrome-help" hidden>
-          <p>Em <b>chrome://extensions</b>, ative o modo do desenvolvedor, clique em “Carregar sem compactação” e escolha a pasta da extensão.</p>
-          <button id="open-extension" type="button">Abrir pasta da extensão</button>
-        </div>
+        <button id="chrome-help" type="button" hidden>Instalar extensão</button>
       </section>
       <section aria-label="Computador">
         <h2>Computador</h2>
@@ -85,6 +89,15 @@
         </dl>
       </section>
     </aside>
+
+    <dialog id="settings" aria-labelledby="settings-title">
+      <header>
+        <h2 id="settings-title">Configurações</h2>
+        <button id="settings-close" type="button">Fechar</button>
+      </header>
+      <nav id="settings-tabs" aria-label="Seções"></nav>
+      <div id="settings-page" tabindex="-1"></div>
+    </dialog>
 
     <p id="problem" role="alert" data-hit hidden></p>
     <script type="module" src="app.js"></script>

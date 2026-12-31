@@ -2,10 +2,17 @@ const MIC_RATE = 16000;
 const SPEECH_RATE = 24000;
 const LEAD_S = 0.06;
 
-/** Microphone level is exposed through the returned analyser. */
-export async function openMicrophone(onBlock) {
+/** The analyser gives the level; close() releases the device. */
+export async function openMicrophone({ deviceId, cleanup }, onBlock) {
   const stream = await navigator.mediaDevices.getUserMedia({
-    audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+    audio: {
+      ...(deviceId ? { deviceId: { exact: deviceId } } : {}),
+      channelCount: 1,
+      // Always on, or the assistant would hear itself through the speakers.
+      echoCancellation: true,
+      noiseSuppression: cleanup,
+      autoGainControl: cleanup,
+    },
   });
   const context = new AudioContext({ sampleRate: MIC_RATE });
   await context.audioWorklet.addModule("microphone-worklet.js");
@@ -16,7 +23,16 @@ export async function openMicrophone(onBlock) {
   analyser.fftSize = 256;
   source.connect(worklet);
   source.connect(analyser);
-  return { analyser, track: stream.getAudioTracks()[0] };
+  const [track] = stream.getAudioTracks();
+  return {
+    analyser,
+    track,
+    close() {
+      track.onended = null;
+      track.stop();
+      void context.close();
+    },
+  };
 }
 
 export class Player {
@@ -24,12 +40,23 @@ export class Player {
   #sources = new Set();
   #nextStart = 0;
   #speaking = 0;
+  #gain;
 
   constructor(onDrained) {
     this.onDrained = onDrained;
     this.analyser = this.#context.createAnalyser();
     this.analyser.fftSize = 256;
-    this.analyser.connect(this.#context.destination);
+    this.#gain = this.#context.createGain();
+    this.analyser.connect(this.#gain).connect(this.#context.destination);
+  }
+
+  set volume(value) {
+    this.#gain.gain.value = value;
+  }
+
+  /** An empty id is the default device. */
+  setOutput(deviceId) {
+    return this.#context.setSinkId(deviceId);
   }
 
   play(chunk) {
@@ -51,11 +78,15 @@ export class Player {
     };
   }
 
-  /** Windows voice, used when Fish Audio is unavailable. */
-  speak(text) {
+  /** Voice of Windows. It always uses the default output device. */
+  speak(text, { voice, speed }) {
     const utterance = new SpeechSynthesisUtterance(text);
-    utterance.lang = "pt-BR";
-    utterance.voice = speechSynthesis.getVoices().find((voice) => voice.lang === "pt-BR") ?? null;
+    const voices = speechSynthesis.getVoices();
+    utterance.voice =
+      voices.find(({ voiceURI }) => voiceURI === voice) ?? voices.find(({ lang }) => lang === "pt-BR") ?? null;
+    utterance.lang = utterance.voice?.lang ?? "pt-BR";
+    utterance.rate = speed;
+    utterance.volume = this.#gain.gain.value;
     this.#speaking++;
     utterance.onend = utterance.onerror = () => {
       this.#speaking--;
@@ -85,7 +116,7 @@ export class Player {
       gain.gain.setValueAtTime(0, start);
       gain.gain.linearRampToValueAtTime(0.07, start + 0.015);
       gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.32);
-      oscillator.connect(gain).connect(this.#context.destination);
+      oscillator.connect(gain).connect(this.#gain);
       oscillator.start(start);
       oscillator.stop(start + 0.34);
     });

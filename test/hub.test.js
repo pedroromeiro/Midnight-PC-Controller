@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { after, before, test } from "node:test";
 import WebSocket from "ws";
+import { family, parseRegistry } from "../src/main/browsers.js";
 import { Hub } from "../src/main/hub.js";
 import { EXTENSION_ID, ROOT, loadPairing } from "../src/main/config.js";
 
@@ -24,7 +25,7 @@ async function dial(hello, headers = {}) {
 }
 
 before(async () => {
-  hub = new Hub({ port: 0, token, extensionId: EXTENSION_ID });
+  hub = new Hub({ port: 0, token, extensionId: EXTENSION_ID, extensionVersion: "1.2.3" });
   await hub.start();
 });
 after(() => hub.close());
@@ -49,15 +50,12 @@ test("leva o comando do servidor MCP até a extensão e devolve a resposta", asy
     extension.send(JSON.stringify({ type: "result", id, ok: true, value: `${command}:${args.url}` }));
   });
 
-  // The server locates pairing.json relative to itself, so it runs from a copy.
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), "midnight-"));
-  fs.mkdirSync(path.join(folder, "mcp"));
-  fs.mkdirSync(path.join(folder, "extension"));
-  fs.copyFileSync(path.join(ROOT, "mcp", "chrome-server.js"), path.join(folder, "mcp", "chrome-server.mjs"));
-  fs.writeFileSync(path.join(folder, "extension", "pairing.json"), JSON.stringify({ port: hub.port, token }));
-
-  const server = spawn(process.execPath, [path.join(folder, "mcp", "chrome-server.mjs")], {
+  const pairing = path.join(folder, "pairing.json");
+  fs.writeFileSync(pairing, JSON.stringify({ port: hub.port, token }));
+  const server = spawn(process.execPath, [path.join(ROOT, "mcp", "chrome-server.mjs")], {
     stdio: ["pipe", "pipe", "inherit"],
+    env: { ...process.env, MIDNIGHT_PAIRING: pairing },
   });
   let output = "";
   server.stdout.on("data", (data) => (output += data));
@@ -81,6 +79,54 @@ test("leva o comando do servidor MCP até a extensão e devolve a resposta", asy
   await once(server, "exit");
   extension.close();
   fs.rmSync(folder, { recursive: true });
+});
+
+// A fake extension that answers with its own name.
+async function browser(name, tabs = []) {
+  const socket = await dial({ type: "hello", role: "extension", token, id: name, browser: name }, { origin });
+  socket.on("message", (raw) => {
+    const { id, command, args } = JSON.parse(raw);
+    const missing = args.tab !== undefined && !tabs.includes(args.tab);
+    const result = missing ? { ok: false, error: "Essa aba não existe mais." } : { ok: true, value: `${name} ${command}` };
+    socket.send(JSON.stringify({ type: "result", id, ...result }));
+  });
+  return socket;
+}
+
+test("trabalha com vários navegadores ao mesmo tempo", async () => {
+  const chrome = await browser("Google Chrome", [1]);
+  const edge = await browser("Microsoft Edge", [2]);
+  assert.deepEqual(hub.browsers, ["Google Chrome", "Microsoft Edge"]);
+
+  assert.equal((await hub.send("read", { browser: "edge" })).value, "Microsoft Edge read");
+  chrome.send('{"type":"focus"}');
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal((await hub.send("read", {})).value, "Microsoft Edge read", "a tarefa continua onde começou");
+  assert.equal((await hub.send("click", { tab: 1 })).value, "Google Chrome click", "acha a aba no navegador certo");
+  assert.equal((await hub.send("click", { tab: 9 })).ok, false);
+  assert.match((await hub.send("tabs", {})).value, /Google Chrome:\nGoogle Chrome tabs[^]*Microsoft Edge:/);
+  assert.match((await hub.send("read", { browser: "Brave" })).error, /Brave não está conectado. Conectados: Google Chrome, Microsoft Edge/);
+
+  edge.close();
+  await once(hub, "browsers");
+  assert.deepEqual(hub.browsers, ["Google Chrome"]);
+  chrome.close();
+  await once(hub, "browsers");
+});
+
+test("reconhece os navegadores do registro do Windows", () => {
+  const key = "HKEY_LOCAL_MACHINE\\SOFTWARE\\Clients\\StartMenuInternet";
+  const output = [
+    key, `${key}\\Microsoft Edge`, "    (Padrão)    REG_SZ    Microsoft Edge",
+    `${key}\\Microsoft Edge\\Capabilities`, "    (Padrão)    REG_SZ    outra coisa",
+    `${key}\\Microsoft Edge\\shell\\open\\command`, '    (Padrão)    REG_SZ    "C:\\Program Files (x86)\\Edge\\msedge.exe"',
+    `${key}\\OperaStable\\shell\\open\\command`, "    (Default)    REG_SZ    C:\\Opera\\launcher.exe --x",
+  ].join("\r\n");
+  assert.deepEqual(parseRegistry(output), [
+    { name: "Microsoft Edge", exe: "C:\\Program Files (x86)\\Edge\\msedge.exe" },
+    { name: "OperaStable", exe: "C:\\Opera\\launcher.exe" },
+  ]);
+  assert.deepEqual(["Microsoft Edge", "Brave Browser", "Opera GX", "Google Chrome"].map(family), ["edge", "brave", "opera", "chrome"]);
 });
 
 test("a parada de emergência encerra comandos pendentes", async () => {

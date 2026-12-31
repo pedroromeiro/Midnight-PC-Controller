@@ -25,7 +25,7 @@ const LABELS = {
   pc_type_text: (i) => `Digitando em ${i.app}: ${clip(i.text, 40)}`,
   pc_set_value: (i) => `Preenchendo um campo em ${i.app}`,
   pc_press_key: (i) => `Tecla ${i.key} em ${i.app}`,
-  chrome_tabs: () => "Vendo as abas do Chrome",
+  chrome_tabs: () => "Vendo as abas do navegador",
   chrome_open: (i) => `Abrindo ${host(i.url)}`,
   chrome_navigate: (i) =>
     ({ back: "Voltando a página", forward: "Avançando a página", reload: "Recarregando a página" })[
@@ -79,6 +79,17 @@ export function describeTool(name, input) {
   if (calls.every((call) => call.name.startsWith("automation_"))) return "Cuidando dos lembretes";
   const labels = calls.map((call) => LABELS[call.name]?.(call.input) ?? clip(call.name.replaceAll("_", " ")));
   return [...new Set(labels)].slice(0, 3).join(", ");
+}
+
+/** Question for the person when an action needs permission, with what will run. */
+export function describePermission({ action, resources }, input) {
+  if (action === "shell") return { question: "Posso executar este comando no terminal?", detail: input?.command ?? resources.join("\n") };
+  if (action.startsWith("pc_")) return { question: "Posso controlar um programa do Windows?", detail: "" };
+  if (action.startsWith("chrome_")) return { question: "Posso mexer no navegador?", detail: "" };
+  const question =
+    { edit: "Posso mudar este arquivo?", read: "Posso ler este arquivo?", external_directory: "Posso acessar esta pasta?" }[action] ??
+    `Posso usar ${action.replaceAll("_", " ")}?`;
+  return { question, detail: resources.join("\n") };
 }
 
 const HANDS_ON = /^(pc_(?!list_)|chrome_(?!tabs))/;

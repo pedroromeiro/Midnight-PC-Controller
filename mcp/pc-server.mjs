@@ -2,7 +2,7 @@
 // conversation unless the agent asks for one: they are slow to send and the
 // accessibility tree is usually enough.
 //
-// Usage: node pc-server.js <open-computer-use.exe> mcp
+// Usage: node pc-server.mjs <open-computer-use.exe> mcp
 
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
@@ -10,7 +10,7 @@ import { createInterface } from "node:readline";
 const NOTE = "Captura não incluída. Se precisar ver a janela, use get_app_state com include_screenshot: true.";
 
 const [command, ...args] = process.argv.slice(2);
-const server = spawn(command, args, { stdio: ["pipe", "pipe", "inherit"] });
+const server = spawn(command, args, { stdio: ["pipe", "pipe", "inherit"], windowsHide: true });
 const pending = new Map();
 
 function onRequest(message) {

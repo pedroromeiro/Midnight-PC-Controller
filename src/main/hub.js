@@ -1,30 +1,36 @@
 // Local meeting point between the MCP server (OpenCode side) and the Chrome
-// extension. Listens on loopback only and requires the pairing token.
+// extension, which can be in several browsers at once. Listens on loopback only
+// and requires the pairing token.
 
 import { EventEmitter } from "node:events";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { WebSocketServer } from "ws";
+import { family } from "./browsers.js";
 
 const HELLO_TIMEOUT_MS = 3000;
 const COMMAND_TIMEOUT_MS = 45000;
+// A task stays in the browser where it started, even if the person clicks on another.
+const TASK_MS = 120000;
 
 const digest = (value) => createHash("sha256").update(String(value)).digest();
 
 export class Hub extends EventEmitter {
   #server = null;
-  #extension = null;
+  #extensions = new Map();
   #pending = new Map();
   #nextId = 1;
 
-  constructor({ port, token, extensionId }) {
+  /** Emits "browsers" (names) when a browser connects or leaves. */
+  constructor({ port, token, extensionId, extensionVersion }) {
     super();
+    this.extensionVersion = extensionVersion;
     this.port = port;
     this.token = digest(token);
     this.extensionOrigin = `chrome-extension://${extensionId}`;
   }
 
-  get extensionOnline() {
-    return this.#extension !== null;
+  get browsers() {
+    return [...this.#extensions.values()].map(({ browser }) => browser);
   }
 
   start() {
@@ -57,30 +63,39 @@ export class Hub extends EventEmitter {
       const hello = parse(raw);
       const trusted = hello?.type === "hello" && timingSafeEqual(digest(hello.token), this.token);
       if (trusted && hello.role === "extension" && origin === this.extensionOrigin) {
-        this.#acceptExtension(socket);
+        this.#acceptExtension(socket, hello);
       } else if (trusted && hello.role === "mcp" && !origin) {
         this.#acceptMcp(socket);
       } else {
         socket.close(4403, "forbidden");
         return;
       }
-      socket.send(JSON.stringify({ type: "welcome" }));
+      socket.send(JSON.stringify({ type: "welcome", version: this.extensionVersion }));
     });
   }
 
-  #acceptExtension(socket) {
-    this.#extension?.close(4409, "replaced");
-    this.#extension = socket;
-    this.emit("extension", true);
+  #acceptExtension(socket, { id = "", browser = "Google Chrome" }) {
+    const key = String(id).slice(0, 60);
+    const extension = { socket, browser: String(browser).slice(0, 40), focusedAt: Date.now(), usedAt: 0 };
+    this.#extensions.get(key)?.socket.close(4409, "replaced");
+    this.#extensions.set(key, extension);
+    this.emit("browsers", this.browsers);
     socket.on("message", (raw) => {
       const message = parse(raw);
-      if (message?.type === "result") this.#settle(message.id, message);
+      if (message?.type === "focus") extension.focusedAt = Date.now();
+      if (message?.type === "result" && this.#pending.get(message.id)?.extension === extension) {
+        this.#settle(message.id, message);
+      }
     });
     socket.on("close", () => {
-      if (this.#extension !== socket) return;
-      this.#extension = null;
-      this.cancelAll("O Chrome se desconectou do Midnight APX.");
-      this.emit("extension", false);
+      for (const [pending, entry] of [...this.#pending]) {
+        if (entry.extension === extension) {
+          this.#settle(pending, { ok: false, error: "O navegador se desconectou do Midnight APX." });
+        }
+      }
+      if (this.#extensions.get(key) !== extension) return;
+      this.#extensions.delete(key);
+      this.emit("browsers", this.browsers);
     });
   }
 
@@ -95,22 +110,46 @@ export class Hub extends EventEmitter {
     });
   }
 
-  send(command, args) {
-    if (!this.#extension) {
-      return Promise.resolve({
+  async send(command, { browser, ...args }) {
+    const connected = [...this.#extensions.values()].sort((a, b) => rank(b) - rank(a));
+    if (!connected.length) {
+      return {
         ok: false,
         error:
-          "A extensão Midnight APX não está conectada. Verifique se o Chrome está aberto e se a extensão está ativada em chrome://extensions.",
-      });
+          "A extensão Midnight APX não está conectada. Verifique se o navegador está aberto e se a extensão está ativada em chrome://extensions.",
+      };
     }
+    const wanted = browser ? connected.filter((extension) => family(extension.browser) === family(browser)) : connected;
+    if (!wanted.length) {
+      return { ok: false, error: `${browser} não está conectado. Conectados: ${this.browsers.join(", ")}.` };
+    }
+    if (command === "tabs" && wanted.length > 1) return this.#listEverywhere(wanted, args);
+
+    let result;
+    for (const extension of wanted) {
+      result = await this.#ask(extension, command, args);
+      if (result.ok) extension.usedAt = Date.now();
+      // Tab ids belong to one browser, so this may just be the wrong one.
+      if (result.ok || args.tab === undefined || !/aba não existe/.test(result.error)) return result;
+    }
+    return result;
+  }
+
+  async #listEverywhere(extensions, args) {
+    const results = await Promise.all(extensions.map((extension) => this.#ask(extension, "tabs", args)));
+    const value = results.map((result, i) => `${extensions[i].browser}:\n${result.ok ? result.value : result.error}`);
+    return { ok: true, value: value.join("\n\n") };
+  }
+
+  #ask(extension, command, args) {
     return new Promise((resolve) => {
       const id = this.#nextId++;
       const timer = setTimeout(
-        () => this.#settle(id, { ok: false, error: `O Chrome não respondeu a "${command}" a tempo.` }),
+        () => this.#settle(id, { ok: false, error: `O navegador não respondeu a "${command}" a tempo.` }),
         COMMAND_TIMEOUT_MS,
       );
-      this.#pending.set(id, { resolve, timer });
-      this.#extension.send(JSON.stringify({ type: "command", id, command, args }));
+      this.#pending.set(id, { resolve, timer, extension });
+      extension.socket.send(JSON.stringify({ type: "command", id, command, args }));
     });
   }
 
@@ -125,6 +164,11 @@ export class Hub extends EventEmitter {
   cancelAll(reason) {
     for (const id of [...this.#pending.keys()]) this.#settle(id, { ok: false, error: reason });
   }
+}
+
+function rank({ usedAt, focusedAt }) {
+  const working = Date.now() - usedAt < TASK_MS;
+  return working ? Number.MAX_SAFE_INTEGER / 2 + usedAt : focusedAt;
 }
 
 function parse(raw) {

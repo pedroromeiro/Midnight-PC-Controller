@@ -1,14 +1,15 @@
 // MCP server (stdio) that gives OpenCode the Chrome tools. It forwards every
-// call to the Midnight APX hub, which talks to the extension. No dependencies,
-// so it runs with the Node.js already installed in WSL.
+// call to the Midnight APX hub, which talks to the extension. It runs with the
+// Node.js inside the app, and MIDNIGHT_PAIRING points to the pairing file.
 
 import fs from "node:fs";
 import { createInterface } from "node:readline";
-import { fileURLToPath } from "node:url";
-
-const PAIRING = fileURLToPath(new URL("../extension/pairing.json", import.meta.url));
 
 const tab = { type: "integer", description: "Id da aba (de chrome_tabs). Padrão: a aba ativa." };
+const browser = {
+  type: "string",
+  description: 'Navegador, por exemplo "Edge", quando há mais de um conectado. Padrão: o que está em uso.',
+};
 const ref = { type: "string", description: 'Referência do elemento em chrome_read, por exemplo "0:12".' };
 const real = {
   type: "boolean",
@@ -17,7 +18,7 @@ const real = {
 };
 
 const TOOLS = [
-  ["tabs", "Lista as abas abertas do Chrome, com id, título e endereço.", {}],
+  ["tabs", "Lista as abas abertas em cada navegador conectado, com id, título e endereço.", {}],
   [
     "open",
     "Abre um endereço em uma nova aba, espera carregar e devolve a página lida.",
@@ -91,7 +92,7 @@ const TOOLS = [
 ].map(([name, description, properties, required = []]) => ({
   name,
   description,
-  inputSchema: { type: "object", properties, required, additionalProperties: false },
+  inputSchema: { type: "object", properties: { ...properties, browser }, required, additionalProperties: false },
 }));
 
 let connection = null;
@@ -100,7 +101,7 @@ const pending = new Map();
 
 function connect() {
   connection ??= new Promise((resolve, reject) => {
-    const { port, token } = JSON.parse(fs.readFileSync(PAIRING, "utf8"));
+    const { port, token } = JSON.parse(fs.readFileSync(process.env.MIDNIGHT_PAIRING, "utf8"));
     const socket = new WebSocket(`ws://127.0.0.1:${port}`);
     socket.onopen = () => socket.send(JSON.stringify({ type: "hello", role: "mcp", token }));
     socket.onmessage = ({ data }) => {
@@ -128,7 +129,7 @@ async function call(command, args) {
   try {
     socket = await connect();
   } catch {
-    return { ok: false, error: "O aplicativo Midnight APX não está aberto, então não há acesso ao Chrome." };
+    return { ok: false, error: "O aplicativo Midnight APX não está aberto, então não há acesso ao navegador." };
   }
   return new Promise((resolve) => {
     const id = nextId++;

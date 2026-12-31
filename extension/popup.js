@@ -3,7 +3,7 @@ const MESSAGES = {
   offline: "Abra o aplicativo Midnight APX",
   unpaired: "Abra o aplicativo uma vez para parear",
   paused: "Controle pausado",
-  replaced: "Em uso em outro perfil do Chrome",
+  replaced: "Em uso em outra janela",
 };
 
 const label = document.querySelector("#status");

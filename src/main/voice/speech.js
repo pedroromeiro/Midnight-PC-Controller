@@ -1,11 +1,9 @@
-// Speech output with Fish Audio. The request format comes from opencode-voice
-// (lib/fish-audio.js, MIT). Text is spoken sentence by sentence while the model
-// is still writing.
+// Speech output: text is spoken sentence by sentence while the model is still
+// writing.
 
 import { EventEmitter } from "node:events";
 
-export const SPEECH_RATE = 24000;
-const ENDPOINT = "https://api.fish.audio/v1/tts";
+const REPEAT_PROBLEM_MS = 60000;
 const SENTENCE_END = /[.!?…]+["')\]]*\s+|\n+/g;
 
 export function cleanForSpeech(text) {
@@ -32,25 +30,6 @@ export function takeSentences(buffer) {
   return { sentences, rest: buffer.slice(start) };
 }
 
-export function requestSpeech({ apiKey, voice, text, signal }) {
-  return fetch(ENDPOINT, {
-    method: "POST",
-    signal,
-    headers: {
-      "content-type": "application/json",
-      authorization: `Bearer ${apiKey}`,
-      model: voice.model,
-    },
-    body: JSON.stringify({
-      text,
-      format: "pcm",
-      sample_rate: SPEECH_RATE,
-      latency: "balanced",
-      reference_id: voice.id,
-    }),
-  });
-}
-
 /** Emits "audio" (Buffer), "fallback" (text), "problem" (message), "stopped" and "active" (boolean). */
 export class Speech extends EventEmitter {
   #buffers = new Map();
@@ -60,11 +39,12 @@ export class Speech extends EventEmitter {
   #abort = null;
   #active = false;
 
-  constructor({ apiKey, voice, request = requestSpeech }) {
+  #lastProblem = { message: "", at: 0 };
+
+  /** synthesize(text, signal) returns PCM chunks, or null to use the voice of Windows. */
+  constructor({ synthesize }) {
     super();
-    this.apiKey = apiKey;
-    this.voice = voice;
-    this.request = request;
+    this.synthesize = synthesize;
     this.muted = false;
   }
 
@@ -120,22 +100,21 @@ export class Speech extends EventEmitter {
       const { signal } = this.#abort;
       let sent = false;
       try {
-        if (!this.apiKey) throw new Error("chave FISHAUDIO_API_KEY não encontrada");
-        const response = await this.request({ apiKey: this.apiKey, voice: this.voice, text: line, signal });
-        if (!response.ok) throw new Error(`Fish Audio respondeu ${response.status}`);
-        let odd = Buffer.alloc(0);
-        for await (const part of response.body) {
-          const chunk = Buffer.concat([odd, part]);
-          const usable = chunk.length - (chunk.length % 2);
-          odd = chunk.subarray(usable);
-          if (!usable || signal.aborted) continue;
+        const chunks = this.synthesize(line, signal);
+        if (!chunks) {
+          this.#awaitingDrain = true;
+          this.emit("fallback", line);
+          continue;
+        }
+        for await (const chunk of chunks) {
+          if (signal.aborted) break;
           sent = true;
           this.#awaitingDrain = true;
-          this.emit("audio", chunk.subarray(0, usable));
+          this.emit("audio", chunk);
         }
       } catch (err) {
         if (signal.aborted) continue;
-        this.emit("problem", `Voz: ${err.message}`);
+        this.#report(err.message);
         if (!sent) {
           this.#awaitingDrain = true;
           this.emit("fallback", line);
@@ -144,6 +123,14 @@ export class Speech extends EventEmitter {
     }
     this.#working = false;
     this.#update();
+  }
+
+  // Every sentence would fail for the same reason.
+  #report(message) {
+    const now = Date.now();
+    if (message === this.#lastProblem.message && now - this.#lastProblem.at < REPEAT_PROBLEM_MS) return;
+    this.#lastProblem = { message, at: now };
+    this.emit("problem", `Voz: ${message}`);
   }
 
   #update() {

@@ -1,15 +1,17 @@
 {
   "name": "midnight-apx",
   "productName": "Midnight APX",
-  "version": "0.1.0",
-  "description": "Assistente pessoal por voz que controla o Windows e o Chrome usando o OpenCode.",
+  "version": "0.2.0",
+  "description": "Assistente pessoal por voz que controla o Windows e o navegador.",
   "private": true,
   "type": "module",
   "main": "src/main/main.js",
   "scripts": {
     "start": "electron .",
-    "test": "node --test test/*.test.js",
-    "icons": "node tools/make-icons.js"
+    "test": "node --test \"test/*.test.js\"",
+    "icons": "node tools/make-icons.js",
+    "vendor": "node tools/fetch-vendor.js",
+    "dist": "node tools/fetch-vendor.js && electron-builder --win"
   },
   "dependencies": {
     "@fontsource-variable/saira": "^5.2.0",
@@ -17,6 +19,98 @@
     "ws": "^8.23.4"
   },
   "devDependencies": {
-    "electron": "^45.8.3"
+    "electron": "^45.8.3",
+    "electron-builder": "^26.0.0",
+    "open-computer-use": "1.1.7"
+  },
+  "author": "Pedro Romeiro",
+  "build": {
+    "appId": "apx.midnight",
+    "productName": "Midnight APX",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "src/**/*",
+      "assets/**/*",
+      "package.json"
+    ],
+    "asarUnpack": [
+      "node_modules/sherpa-onnx*/**"
+    ],
+    "extraResources": [
+      {
+        "from": "vendor",
+        "to": "vendor"
+      },
+      {
+        "from": "models",
+        "to": "models"
+      },
+      {
+        "from": "mcp",
+        "to": "mcp",
+        "filter": [
+          "*.mjs"
+        ]
+      },
+      {
+        "from": "extension",
+        "to": "extension",
+        "filter": [
+          "**/*",
+          "!pairing.json"
+        ]
+      },
+      {
+        "from": "agent",
+        "to": "agent",
+        "filter": [
+          "midnight.md",
+          "plugins/**"
+        ]
+      },
+      {
+        "from": "THIRD_PARTY.md",
+        "to": "THIRD_PARTY.md"
+      },
+      {
+        "from": "licenses",
+        "to": "licenses"
+      }
+    ],
+    "electronLanguages": [
+      "pt-BR",
+      "en-US"
+    ],
+    "npmRebuild": false,
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "assets/icon.ico"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowElevation": false,
+      "allowToChangeInstallationDirectory": true,
+      "installerLanguages": [
+        "pt_BR"
+      ],
+      "language": "1046",
+      "multiLanguageInstaller": false,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Midnight APX",
+      "uninstallDisplayName": "Midnight APX",
+      "artifactName": "Midnight-APX-Instalador-${version}.${ext}",
+      "include": "tools/installer.nsh"
+    }
   }
 }

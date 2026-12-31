@@ -8,10 +8,14 @@ export function createStore(file) {
   } catch {}
   return {
     get: (key, fallback = null) => values[key] ?? fallback,
+    entries: () => Object.entries(values),
     set(key, value) {
-      values[key] = value;
+      if (value === undefined || value === null) delete values[key];
+      else values[key] = value;
       fs.mkdirSync(path.dirname(file), { recursive: true });
-      fs.writeFileSync(file, JSON.stringify(values, null, 2));
+      // A crash in the middle of a write must not lose the saved keys.
+      fs.writeFileSync(`${file}.tmp`, JSON.stringify(values, null, 2));
+      fs.renameSync(`${file}.tmp`, file);
     },
   };
 }

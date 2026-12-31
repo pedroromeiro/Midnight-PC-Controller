@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Midnight APX",
-  "description": "Conecta o Chrome ao assistente Midnight APX neste computador.",
-  "version": "0.1.0",
+  "description": "Conecta o navegador ao assistente Midnight APX neste computador.",
+  "version": "0.2.1",
   "minimum_chrome_version": "125",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAlMIRhYOisNgoq7zqQj2vrZKf0iNY2k6uIZX4d6rHgDlszyVQPoVdG6GjnE585wIIL7Czjlg9xI8sPBN3t4S2tNUDXR1mv4ptIzFajFZpaH/G+l5piOzI2ZGgyx1MbaKcK65Jm6KGPcBpeW9Vqenn7LTsOuvDTO4OowXRXXomcSFEm7GpXHepwMu0T0NCIArsmREpvQzT2xqJsKp2XHl/z0gMfIadqSyB2akSGBceSK0M2+1mwvkSrdJ4DZ41IHTnevxKRh6XZ5V1oS/Gjco2SmzNIoc1mgHgbolt/L14/XfJMuhrZdKEXGP12TiGvuzu8rnf7XChv8/jeEwXKd8mHQIDAQAB",
   "icons": { "16": "icons/16.png", "48": "icons/48.png", "128": "icons/128.png" },

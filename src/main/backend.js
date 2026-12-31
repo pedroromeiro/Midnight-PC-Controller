@@ -1,0 +1,135 @@
+// The OpenCode that ships with the app. It has its own folders and password, so
+// it never mixes with an OpenCode the person may already use.
+
+import fs from "node:fs";
+import path from "node:path";
+import { spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { openCodeConfig } from "./ai.js";
+
+const START_TIMEOUT_MS = 40000;
+
+const MEMORY = {
+  "perfil.md": "# Perfil do usuário\n\n- Fala português do Brasil.\n",
+  "notas.md": "# Notas\n",
+};
+
+export class Backend {
+  #child = null;
+  #starting = null;
+
+  constructor({ settings, resources, dataDir, node, pairingFile }) {
+    Object.assign(this, { settings, resources, dataDir, node, pairingFile });
+    this.agentDir = path.join(dataDir, "agent");
+    this.folder = path.join(dataDir, "engine");
+    this.configDir = path.join(this.folder, "config");
+  }
+
+  /** Changes to this file are picked up without a restart, except for the key. */
+  writeConfig() {
+    const { settings, resources, node, agentDir, pairingFile } = this;
+    fs.mkdirSync(path.join(agentDir, "memory"), { recursive: true });
+    for (const [name, content] of Object.entries(MEMORY)) {
+      const file = path.join(agentDir, "memory", name);
+      if (!fs.existsSync(file)) fs.writeFileSync(file, content);
+    }
+    const extra = settings.get("ai.instructions").trim();
+    fs.writeFileSync(
+      path.join(agentDir, "instructions.md"),
+      extra ? `# Preferências do usuário para o seu comportamento\n\n${extra}\n` : "",
+    );
+    const copy = (from, to) => {
+      const target = path.join(this.configDir, to);
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.writeFileSync(target, fs.readFileSync(path.join(resources, "agent", from)));
+    };
+    copy("midnight.md", "agents/midnight.md");
+    copy("plugins/utf8.js", "plugins/utf8.js");
+    const config = openCodeConfig({ settings, node, resources, agentDir, pairingFile });
+    fs.writeFileSync(path.join(this.configDir, "opencode.json"), JSON.stringify(config, null, 2));
+  }
+
+  /** Starts the server if needed and returns { baseUrl, password }. */
+  start() {
+    this.#starting ??= this.#launch().catch((err) => {
+      this.#starting = null;
+      throw err;
+    });
+    return this.#starting;
+  }
+
+  async #launch() {
+    this.writeConfig();
+    const password = randomBytes(32).toString("hex");
+    const folder = (name) => path.join(this.folder, name);
+    const child = spawn(
+      path.join(this.resources, "vendor", "midnight-engine.exe"),
+      ["serve", "--stdio", "--hostname", "127.0.0.1", "--port", "0"],
+      {
+        cwd: this.agentDir,
+        windowsHide: true,
+        // With --stdio the server ends when this pipe closes, even if the app crashes.
+        stdio: ["pipe", "pipe", "ignore"],
+        env: {
+          ...process.env,
+          MIDNIGHT_PROVIDER_KEY: this.settings.key(this.settings.get("ai.provider")) ?? "sem-chave",
+          OPENCODE_PASSWORD: password,
+          OPENCODE_CONFIG_DIR: this.configDir,
+          XDG_CONFIG_HOME: folder("config"),
+          XDG_DATA_HOME: folder("data"),
+          XDG_STATE_HOME: folder("state"),
+          XDG_CACHE_HOME: folder("cache"),
+          OPENCODE_DISABLE_AUTOUPDATE: "1",
+          OPENCODE_DISABLE_PROJECT_CONFIG: "1",
+          OPENCODE_DISABLE_CLAUDE_CODE: "1",
+        },
+      },
+    );
+    this.#child = child;
+    child.on("exit", () => {
+      if (this.#child !== child) return;
+      this.#child = null;
+      this.#starting = null;
+    });
+    child.stdin.on("error", () => {});
+    return { baseUrl: await readAddress(child), password };
+  }
+
+  stop() {
+    const child = this.#child;
+    this.#child = null;
+    this.#starting = null;
+    if (!child) return Promise.resolve();
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => child.kill(), 4000);
+      child.once("exit", () => {
+        clearTimeout(timer);
+        resolve();
+      });
+      child.stdin.end();
+    });
+  }
+}
+
+function readAddress(child) {
+  return new Promise((resolve, reject) => {
+    const fail = (reason) => {
+      clearTimeout(timer);
+      reject(new Error(`A inteligência não iniciou (${reason}).`));
+    };
+    const timer = setTimeout(() => {
+      child.kill();
+      fail("tempo esgotado");
+    }, START_TIMEOUT_MS);
+    let output = "";
+    child.stdout.on("data", (data) => {
+      output += data;
+      const address = output.match(/^\{.*"url":"([^"]+)".*\}\s*$/m)?.[1];
+      if (!address) return;
+      clearTimeout(timer);
+      resolve(address);
+    });
+    child.once("error", (err) => fail(err.message));
+    child.once("exit", (code) => fail(`código ${code}`));
+  });
+}

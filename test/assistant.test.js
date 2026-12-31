@@ -2,10 +2,8 @@ import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { test } from "node:test";
 import { Assistant } from "../src/main/assistant.js";
-import { mergeConfig, toWslPath } from "../src/main/config.js";
 import { describeTool, needsScreen } from "../src/main/labels.js";
-import { parseEventStream, parseModel } from "../src/main/opencode.js";
-import { parseEnv } from "../src/main/wsl.js";
+import { parseEventStream } from "../src/main/http.js";
 
 function setup() {
   const calls = [];
@@ -30,13 +28,13 @@ function setup() {
   const assistant = new Assistant({
     client,
     speech,
-    wakeWord: { detect: (chunk) => chunk[0] === 9 },
     store: { get: (key) => values[key] ?? null, set: (key, value) => (values[key] = value) },
     cancelBrowser: () => calls.push(["cancel-browser"]),
     startTurn: ({ preroll }) => {
       const turn = Object.assign(new EventEmitter(), {
         preroll,
         written: [],
+        heardWakeWord: true,
         write: (chunk) => turn.written.push(chunk),
         finish: () => turn.emit("done", "texto"),
         cancel: () => turn.emit("done", ""),
@@ -45,6 +43,7 @@ function setup() {
       return turn;
     },
   });
+  assistant.wakeWord = { detect: (chunk) => chunk[0] === 9 };
   const ui = [];
   assistant.on("ui", (message) => ui.push(message));
   client.emit("online", true);
@@ -71,11 +70,35 @@ test("a palavra de ativação abre a escuta com o áudio anterior", async () => 
   assert.deepEqual(calls.at(-1), ["prompt", "ses_1", "abre o Chrome"]);
 });
 
+test("ignora a frase quando a transcrição não confirma a palavra de ativação", async () => {
+  const { assistant, turns, calls, ui } = setup();
+  assistant.microphone(Buffer.from([9]));
+  turns[0].heardWakeWord = false;
+  turns[0].emit("done", "já vi esse filme");
+  await tick();
+  assert.ok(!calls.some(([name]) => name === "prompt"));
+  assert.equal(ui.at(-1).type, "ignored");
+
+  assistant.toggleTalk();
+  turns[1].heardWakeWord = false;
+  turns[1].emit("done", "que horas são");
+  await tick();
+  assert.deepEqual(calls.at(-1), ["prompt", "ses_1", "que horas são"], "pelo atalho não precisa da palavra");
+});
+
 test("com a escuta desligada, a palavra de ativação não faz nada", () => {
   const { assistant, turns } = setup();
   assistant.wakeEnabled = false;
   assistant.microphone(Buffer.from([9]));
   assert.equal(turns.length, 0);
+});
+
+test("o teste da palavra de ativação só avisa, sem abrir a escuta", () => {
+  const { assistant, turns, ui } = setup();
+  assistant.testingWake = true;
+  assistant.microphone(Buffer.from([9]));
+  assert.equal(turns.length, 0);
+  assert.equal(ui.at(-1).type, "wake-heard");
 });
 
 test("acompanha pensamento, ação e resposta", async () => {
@@ -96,6 +119,62 @@ test("acompanha pensamento, ação e resposta", async () => {
   assert.deepEqual(calls.at(-1), ["feed", "Pronto."]);
   await fire("session.execution.succeeded");
   assert.equal(assistant.state, "idle");
+});
+
+// Taken from a real reply of DeepSeek.
+const LEAKED = '<tool_call name="shell">\n{"command": "Start-Process chrome. Feito"}</｜DSML｜parameter>\n</｜DSML｜invoke';
+
+test("não mostra nem fala uma chamada de ferramenta que vazou, e refaz o pedido", async () => {
+  const { assistant, ui, fire, calls } = setup();
+  await assistant.send("abre o Chrome");
+  await fire("session.execution.started");
+  const reply = `Vou abrir. ${LEAKED}`;
+  for (let i = 0; i < reply.length; i += 5) {
+    await fire("session.text.delta", { assistantMessageID: "m", ordinal: 0, delta: reply.slice(i, i + 5) });
+  }
+  await fire("session.text.ended", { assistantMessageID: "m", ordinal: 0, text: reply });
+  assert.equal(calls.filter(([name]) => name === "feed").map(([, text]) => text).join("").trim(), "Vou abrir.");
+  assert.equal(ui.findLast((m) => m.type === "message").text, "Vou abrir.");
+  assert.ok(!JSON.stringify(ui).includes("DSML"));
+
+  await fire("session.execution.succeeded");
+  assert.match(calls.at(-1)[2], /não foi executada/);
+  assert.ok(!ui.some((m) => m.type === "settled"));
+  await fire("session.inbox.enqueued", { inboxID: "i", item: { type: "user", payload: { text: calls.at(-1)[2] } } });
+  assert.ok(!ui.some((m) => m.role === "user"));
+});
+
+test("desiste de refazer depois de duas tentativas", async () => {
+  const { assistant, ui, fire, calls } = setup();
+  await assistant.send("abre o Chrome");
+  for (let i = 0; i < 3; i++) {
+    await fire("session.execution.started");
+    await fire("session.text.ended", { assistantMessageID: `m${i}`, ordinal: 0, text: LEAKED });
+    await fire("session.execution.succeeded");
+  }
+  assert.equal(calls.filter(([name]) => name === "prompt").length, 3);
+  assert.ok(ui.some((m) => m.type === "problem" && /troque de modelo/.test(m.message)));
+  assert.equal(ui.at(-1).type, "state");
+});
+
+test("sinais de menor e maior comuns continuam aparecendo", async () => {
+  const { ui, fire, assistant } = setup();
+  await assistant.send("oi");
+  await fire("session.text.delta", { assistantMessageID: "m", ordinal: 0, delta: "2 < 3 e a<b" });
+  await fire("session.text.ended", { assistantMessageID: "m", ordinal: 0, text: "2 < 3 e a<b" });
+  assert.equal(ui.filter((m) => m.type === "delta").map((m) => m.delta).join(""), "2 < 3 e a<b");
+});
+
+test("pede autorização mostrando o comando inteiro", async () => {
+  const { ui, fire, assistant } = setup();
+  await assistant.send("oi");
+  const command = `Remove-Item ${"x".repeat(200)}`;
+  await fire("session.tool.input.started", { id: "call_1", name: "shell" });
+  await fire("session.tool.called", { id: "call_1", input: { command } });
+  await fire("permission.asked", { id: "p", action: "shell", resources: ["Remove-Item"], source: { type: "tool", messageID: "m", id: "call_1" } });
+  const [request] = ui.findLast((m) => m.type === "permissions").requests;
+  assert.equal(request.question, "Posso executar este comando no terminal?");
+  assert.equal(request.detail, command);
 });
 
 test("ignora outras sessões, mas aceita lembretes de conversas antigas", async () => {
@@ -135,28 +214,22 @@ test("pergunta feita por voz reabre o microfone; por texto, não", async () => {
   assert.equal(typed.turns.length, 0);
 });
 
-test("trocar o modelo vale para a conversa atual e fica salvo", async () => {
-  const { assistant, calls, values } = setup();
+test("trocar o modelo vale para a conversa atual", async () => {
+  const { assistant, calls } = setup();
   await assistant.send("oi");
-  await assistant.setModel("apx/crux-alpha");
-  assert.deepEqual(calls.at(-1), ["model", "apx/crux-alpha", "ses_1"]);
-  assert.equal(values.model, "apx/crux-alpha");
+  await assistant.setModel({ providerID: "apx", id: "crux-alpha" });
+  assert.deepEqual(calls.at(-1), ["model", { providerID: "apx", id: "crux-alpha" }, "ses_1"]);
 });
 
 test("interpreta eventos quebrados em pedaços", async () => {
   const encoder = new TextEncoder();
-  const parts = ['data: {"type":"a"}\n', '\n: ping\n\nda', 'ta: {"type":"é"}\n\n'].map((p) => encoder.encode(p));
+  const parts = ['data: {"type":"a"}\n', '\n: ping\n\nda', 'ta: {"type":"é"}\n\ndata: [DONE]\n\n'].map((p) => encoder.encode(p));
   const events = [];
   for await (const event of parseEventStream((async function* () { yield* parts; })())) events.push(event.type);
   assert.deepEqual(events, ["a", "é"]);
 });
 
-test("funções de apoio", () => {
-  assert.deepEqual(parseModel("apx/deepseek-v4.1-flash"), { providerID: "apx", id: "deepseek-v4.1-flash" });
-  assert.deepEqual(parseModel("a/b/c#high"), { providerID: "a", id: "b/c", variant: "high" });
-  assert.equal(toWslPath("D:\\conta\\midnight controller\\agent"), "/mnt/d/conta/midnight controller/agent");
-  assert.deepEqual(parseEnv('export A_KEY="x=1"\nB=\'y\'\n# C=z'), { A_KEY: "x=1", B: "y" });
-  assert.deepEqual(mergeConfig({ a: { b: 1, c: 2 }, d: 3 }, { a: { c: 9 } }), { a: { b: 1, c: 9 }, d: 3 });
+test("descreve as ações", () => {
   assert.equal(describeTool("chrome_open", { url: "https://www.youtube.com/x" }), "Abrindo youtube.com");
   assert.equal(describeTool("ferramenta_nova", {}), "ferramenta nova");
   const code = `const s = await tools.pc_get_app_state({app:"Notepad"}); return await tools.pc_press_key({ app: 'Notepad', key: "ctrl+s" })`;

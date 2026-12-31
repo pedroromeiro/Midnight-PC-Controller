@@ -50,7 +50,7 @@ h2 {
   font-weight: 500;
 }
 
-button, input, select { font: inherit; color: inherit; }
+button, input, select, textarea { font: inherit; color: inherit; }
 
 button {
   border: 1px solid var(--line);
@@ -137,11 +137,10 @@ body[data-mode="panel"] {
 #actions [data-status="failed"] { color: var(--coral); }
 
 .links li { display: flex; justify-content: space-between; padding: 2px 0; }
-.links span { color: var(--coral); }
+.links li { gap: 12px; }
+.links span { color: var(--coral); text-align: right; }
 .links [data-online="true"] span { color: var(--haze); }
-#chrome-help { margin-top: 8px; color: var(--haze); font-size: 14px; user-select: text; }
-#chrome-help b { color: var(--moon); font-weight: 500; }
-#chrome-help button { margin-top: 8px; color: var(--moon); }
+
 
 .gauges { display: grid; gap: 8px; }
 .gauges div { display: grid; grid-template-columns: 1fr auto; }
@@ -181,7 +180,23 @@ meter::-webkit-meter-optimum-value { border-radius: 2px; background: var(--light
 }
 #stop { border-color: var(--coral); color: var(--coral); }
 #permission { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
-#permission p { flex-basis: 100%; overflow-wrap: anywhere; }
+#permission p { flex-basis: 100%; }
+#permission-detail {
+  max-width: 520px;
+  max-height: 66px;
+  padding: 8px 12px;
+  overflow-y: auto;
+  border-radius: 8px;
+  background: rgb(0 0 0 / 0.35);
+  font-size: 14px;
+  line-height: 20px;
+  text-align: left;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+#permission-detail:empty { display: none; }
+/* Denying also ends the task, and the caption would repeat the question. */
+.caption:has(#permission:not([hidden])) :is(#caption, #stop) { display: none; }
 
 #compose { display: flex; gap: 8px; width: min(480px, 90%); margin: auto 0 26px; }
 #compose input {
@@ -213,6 +228,8 @@ meter::-webkit-meter-optimum-value { border-radius: 2px; background: var(--light
 body[data-mode="orb"] :is(.bar, .talk, .side, #compose) { display: none; }
 body[data-mode="orb"] .core { height: 100%; flex-direction: row-reverse; align-items: center; }
 body[data-mode="orb"] .sky { width: 200px; margin-right: 6px; }
+body[data-mode="orb"] #talk { cursor: grab; touch-action: none; }
+body[data-mode="orb"] #talk:active { cursor: grabbing; }
 body[data-mode="orb"] #clock { font-size: 17px; font-weight: 400; }
 body[data-mode="orb"] .caption {
   flex: 1;
@@ -238,3 +255,92 @@ body[data-mode="orb"] #problem { bottom: 12px; left: 12px; max-width: 250px; tra
 @media (prefers-reduced-motion: reduce) {
   * { transition: none !important; }
 }
+
+body[data-mode="orb"][data-side="left"] .core { flex-direction: row; }
+body[data-mode="orb"][data-side="left"] .sky { margin: 0 0 0 6px; }
+body[data-mode="orb"][data-side="left"] .caption {
+  justify-items: start;
+  margin: 0 0 0 -14px;
+  text-align: left;
+}
+
+/* ---- Settings ---- */
+
+.bar .icon { display: grid; place-items: center; width: 34px; padding: 5px; border-color: transparent; color: var(--haze); }
+.bar .icon:hover { color: var(--moon); border-color: var(--line); }
+.icon svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linejoin: round; }
+#chrome-help { margin-top: 8px; font-size: 14px; }
+
+#settings {
+  width: 820px;
+  height: 620px;
+  max-height: calc(100% - 40px);
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--surface);
+  color: var(--moon);
+  -webkit-app-region: no-drag;
+}
+#settings[open] { display: grid; grid-template: auto minmax(0, 1fr) / 180px minmax(0, 1fr); }
+#settings::backdrop { border-radius: 20px; background: rgb(5 7 15 / 0.72); }
+body[data-mode="orb"] #settings { display: none; }
+
+#settings > header {
+  grid-column: 1 / -1;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 18px 18px 14px 26px;
+}
+#settings h2 { margin: 0; color: var(--moon); font-size: 18px; font-weight: 600; }
+#settings-tabs { display: flex; flex-direction: column; gap: 2px; padding: 4px 10px 20px 14px; }
+#settings-tabs button { border-color: transparent; padding: 7px 12px; color: var(--haze); text-align: left; }
+#settings-tabs [aria-current] { background: var(--raised); color: var(--moon); }
+
+#settings-page {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  padding: 6px 30px 30px 20px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line) transparent;
+}
+#settings-page:focus { outline: none; }
+.row { display: grid; grid-template-columns: 170px minmax(0, 1fr); gap: 4px 20px; align-items: center; }
+.row > p { grid-column: 2; color: var(--haze); font-size: 14px; text-wrap: pretty; }
+.row:has(textarea), .row:has(.stack input:not([hidden])) { align-items: start; }
+.row:has(textarea) > label, .row:has(.stack input:not([hidden])) > label { padding-top: 7px; }
+
+#settings-page :is(input[type="text"], input[type="password"], select, textarea) {
+  width: 100%;
+  min-width: 0;
+  padding: 7px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--void);
+  color: var(--moon);
+}
+#settings-page textarea { resize: vertical; }
+#settings-page ::placeholder { color: var(--haze); opacity: 1; }
+#settings-page input[type="checkbox"] { justify-self: start; width: 18px; height: 18px; margin: 0; accent-color: var(--light); }
+#settings-page input[type="range"] { flex: 1; min-width: 0; accent-color: var(--light); }
+#settings-page meter { width: 100%; height: 6px; }
+#settings-page output { width: 52px; color: var(--haze); text-align: right; }
+.pair { display: flex; align-items: center; gap: 8px; }
+.pair button { flex: none; }
+.stack { display: grid; gap: 8px; }
+.slot { display: contents; }
+.actions { display: flex; align-items: center; gap: 12px; }
+.actions button { flex: none; }
+#settings-page .status { color: var(--haze); overflow-wrap: anywhere; user-select: text; }
+#settings-page > .status { margin-left: 190px; }
+.version { color: var(--haze); font-size: 14px; }
+#settings-page .status:empty { display: none; }
+#settings-page h3 { margin: 10px 0 0; font-size: 15px; font-weight: 600; }
+.browsers { display: grid; gap: 8px; }
+.browsers li { display: flex; gap: 12px; align-items: center; min-height: 36px; }
+.browsers span { flex: 1; }
+.browsers small { color: var(--haze); font-size: 14px; }
+.path { padding: 9px 12px; border-radius: 8px; background: var(--void); overflow-wrap: anywhere; user-select: text; }

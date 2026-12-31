@@ -1,5 +1,6 @@
 import { Player, openMicrophone, readLevel } from "./audio.js";
 import { startEclipse } from "./eclipse.js";
+import { Preferences } from "./settings.js";
 
 const { midnight } = window;
 const $ = (id) => document.getElementById(id);
@@ -15,17 +16,22 @@ const STATES = {
 const MAX_ITEMS = 120;
 const PROBLEM_MS = 9000;
 const CAPTION_MS = 9000;
+const BROWSER_WAIT_MS = 40000;
 
 let state = "offline";
 let microphone = null;
+let values = {};
 let problemTimer = null;
 let captionTimer = null;
+let browsersTimer = null;
+let interactive = false;
 const drafts = new Map();
 
 const request = (name, argument) =>
   midnight.request(name, argument).catch((err) => showProblem(err.message.replace(/^.*?Error: /, "")));
 
 const player = new Player(() => request("drained"));
+const preferences = new Preferences({ readLevel: () => readLevel(microphone?.analyser) });
 const eclipse = startEclipse({
   canvas: $("eclipse"),
   dial: $("dial"),
@@ -42,9 +48,16 @@ function setState(next, busy = false) {
   document.body.dataset.state = next;
   $("state").textContent = STATES[next];
   $("stop").hidden = !(busy || ["listening", "speaking"].includes(next));
-  $("link-opencode").dataset.online = next !== "offline";
-  $("link-opencode").querySelector("span").textContent = next === "offline" ? "conectando" : "conectado";
+  $("link-ai").dataset.online = next !== "offline";
+  $("link-ai").querySelector("span").textContent = next === "offline" ? "conectando" : "conectado";
   eclipse.setState(next);
+}
+
+function setMode({ mode, side }) {
+  document.body.dataset.mode = mode;
+  document.body.dataset.side = side;
+  // The window goes back to letting clicks through on every mode change.
+  interactive = false;
 }
 
 function setCaption(text, { hold = false } = {}) {
@@ -103,7 +116,8 @@ function showPermissions(requests) {
   $("permission").hidden = !pending;
   if (!pending) return;
   $("permission").dataset.id = pending.id;
-  $("permission-text").textContent = `Permitir ${pending.action} em ${pending.resources.join(", ")}?`;
+  $("permission-text").textContent = pending.question;
+  $("permission-detail").textContent = pending.detail;
 }
 
 function setGauge(id, value, text) {
@@ -113,10 +127,17 @@ function setGauge(id, value, text) {
   gauge.querySelector("meter").value = value;
 }
 
-function setChrome(online) {
-  $("link-chrome").dataset.online = online;
-  $("link-chrome").querySelector("span").textContent = online ? "conectado" : "extensão ausente";
-  $("chrome-help").hidden = online;
+// The extension takes a few seconds to find the app, and it cannot answer while
+// the browser is closed. Neither means that it is missing.
+function setBrowsers({ browsers, installed }) {
+  clearTimeout(browsersTimer);
+  const online = browsers.length > 0;
+  const text = $("link-chrome").querySelector("span");
+  $("link-chrome").dataset.online = online || installed;
+  const names = [...new Set(browsers.map((name) => name.replace(/^(Google|Microsoft) /, "")))];
+  text.textContent = online ? names.join(", ") : installed ? "conectando" : "sem extensão";
+  if (!online && installed) browsersTimer = setTimeout(() => (text.textContent = "fechado"), BROWSER_WAIT_MS);
+  $("chrome-help").hidden = online || installed;
 }
 
 function setPressed(button, pressed) {
@@ -125,19 +146,23 @@ function setPressed(button, pressed) {
 
 const handlers = {
   state: (m) => setState(m.state, m.busy),
-  mode: (m) => (document.body.dataset.mode = m.mode),
-  chrome: (m) => setChrome(m.online),
+  mode: (m) => setMode(m),
+  browsers: (m) => {
+    setBrowsers(m);
+    preferences.browsersChanged();
+  },
+  caption: (m) => setCaption(m.text, { hold: true }),
   problem: (m) => showProblem(m.message),
   permissions: (m) => showPermissions(m.requests),
   audio: (m) => player.play(m.chunk),
-  speak: (m) => player.speak(m.text),
+  speak: (m) => player.speak(m.text, m),
   silence: () => player.silence(),
   listening: () => {
-    player.chime(true);
+    if (values["listen.chimes"]) player.chime(true);
     setCaption("", { hold: true });
   },
   hearing: (m) => setCaption(m.text, { hold: true }),
-  listened: () => player.chime(false),
+  listened: () => values["listen.chimes"] && player.chime(false),
   message: (m) => {
     drafts.delete(m.id);
     showMessage(m);
@@ -153,6 +178,7 @@ const handlers = {
   settled: () => {
     for (const item of document.querySelectorAll('#actions [data-status="running"]')) item.dataset.status = "stopped";
   },
+  ignored: () => setCaption(`Ignorei: a frase não começou com “${values["wake.word"]}”.`),
   halted: () => setCaption("Parei tudo."),
   history: (m) => {
     $("messages").replaceChildren();
@@ -165,12 +191,46 @@ const handlers = {
     setGauge("memory", m.memory, `${m.memory}%`);
     if (m.gpu) setGauge("gpu", m.gpu.load, `${m.gpu.load}%, ${m.gpu.temperature} °C`);
   },
+  settings: (m) => {
+    applySettings(m.values);
+    preferences.update(m);
+  },
+  models: (m) => {
+    showModels(m);
+    preferences.showModels(m);
+  },
+  "wake-heard": () => preferences.wakeHeard(),
+  "open-settings": (m) => preferences.open(m.tab),
 };
 midnight.onMessage((message) => handlers[message.type]?.(message));
 
 // ---- Controls ----
 
+// In orb mode the button is also the handle: a click opens the panel, a drag
+// moves the window.
+const DRAG_DISTANCE = 5;
+let press = null;
+let dragged = false;
+$("talk").addEventListener("pointerdown", (event) => {
+  dragged = false;
+  if (event.button !== 0 || document.body.dataset.mode !== "orb") return;
+  press = { x: event.screenX, y: event.screenY };
+  $("talk").setPointerCapture(event.pointerId);
+  request("drag", "start");
+});
+$("talk").addEventListener("pointermove", (event) => {
+  if (!press) return;
+  dragged ||= Math.hypot(event.screenX - press.x, event.screenY - press.y) > DRAG_DISTANCE;
+  if (dragged) request("drag", "move");
+});
+for (const type of ["pointerup", "pointercancel"]) {
+  $("talk").addEventListener(type, () => {
+    if (press && dragged) request("drag", "end");
+    press = null;
+  });
+}
 $("talk").addEventListener("click", () => {
+  if (dragged) return;
   if (document.body.dataset.mode === "orb") request("mode", "panel");
   else request("talk");
 });
@@ -178,7 +238,8 @@ $("stop").addEventListener("click", () => request("stop"));
 $("new").addEventListener("click", () => request("new-conversation"));
 $("shrink").addEventListener("click", () => request("mode", "orb"));
 $("hide").addEventListener("click", () => request("hide"));
-$("open-extension").addEventListener("click", () => request("extension"));
+$("gear").addEventListener("click", () => preferences.open());
+$("chrome-help").addEventListener("click", () => preferences.open("chrome"));
 $("problem").addEventListener("click", () => ($("problem").hidden = true));
 $("compose").addEventListener("submit", (event) => {
   event.preventDefault();
@@ -187,39 +248,34 @@ $("compose").addEventListener("submit", (event) => {
   $("text").value = "";
   request("send", text);
 });
-for (const [button, name, invert] of [
-  [$("wake"), "wake", false],
-  [$("voice"), "mute", true],
+for (const [button, name] of [
+  [$("wake"), "wake.enabled"],
+  [$("voice"), "tts.enabled"],
 ]) {
-  button.addEventListener("click", () => {
-    const pressed = button.getAttribute("aria-pressed") !== "true";
-    setPressed(button, pressed);
-    request(name, invert ? !pressed : pressed);
-  });
+  button.addEventListener("click", () => request("set", { name, value: !values[name] }));
 }
 $("permission-allow").addEventListener("click", () => answerPermission("once"));
 $("permission-deny").addEventListener("click", () => answerPermission("reject"));
 const answerPermission = (decision) => request("permission", { id: $("permission").dataset.id, decision });
 
-async function loadModels() {
-  const models = await request("models");
-  if (!models) return;
+function showModels({ options, current, problem, loading }) {
+  const placeholder = loading ? "Buscando modelos" : problem ? "Configurar" : null;
+  $("model").disabled = !options.length;
+  $("model").title = problem ?? "";
   $("model").replaceChildren(
-    ...models.options.map(({ ref, name, vision }) => {
-      const label = vision ? name : `${name} (não vê a tela)`;
-      return new Option(label, ref, false, ref === models.current);
+    ...(placeholder ? [new Option(placeholder, "")] : []),
+    ...options.map(({ id, name, vision }) => {
+      return new Option(vision ? name : `${name} (não vê a tela)`, id, false, id === current);
     }),
   );
 }
-$("model").addEventListener("pointerdown", () => {
-  if (!$("model").options.length) void loadModels();
+$("model").addEventListener("change", () => {
+  request("set", { name: `ai.${values["ai.provider"]}.model`, value: $("model").value });
 });
-$("model").addEventListener("change", () => request("set-model", $("model").value));
 
 // In orb mode the window lets clicks through, except over marked elements.
-let interactive = false;
 document.addEventListener("mousemove", (event) => {
-  if (document.body.dataset.mode !== "orb") return;
+  if (document.body.dataset.mode !== "orb" || press) return;
   const over = Boolean(document.elementFromPoint(event.clientX, event.clientY)?.closest("[data-hit]"));
   if (over === interactive) return;
   interactive = over;
@@ -227,7 +283,7 @@ document.addEventListener("mousemove", (event) => {
 });
 
 document.addEventListener("keydown", (event) => {
-  if (event.key === "Escape") request("mode", "orb");
+  if (event.key === "Escape" && !preferences.isOpen) request("mode", "orb");
 });
 
 function tickClock() {
@@ -236,38 +292,69 @@ function tickClock() {
 tickClock();
 setInterval(tickClock, 1000);
 
+// ---- Settings ----
+
+function applySettings(next) {
+  const changed = (name) => next[name] !== values[name];
+  const microphoneChanged = changed("listen.microphone") || changed("listen.cleanup");
+  const outputChanged = changed("tts.output");
+  values = next;
+  setPressed($("wake"), values["wake.enabled"]);
+  setPressed($("voice"), values["tts.enabled"]);
+  for (const place of document.querySelectorAll(".wake-word")) place.textContent = values["wake.word"];
+  $("talk").title = `Falar (${values["shortcut.talk"].replace("Control", "Ctrl")})`;
+  $("stop").title = `Parar tudo (${values["shortcut.stop"].replace("Control", "Ctrl")})`;
+  player.volume = values["tts.volume"];
+  if (outputChanged) player.setOutput(values["tts.output"]).catch(() => showProblem("Essa saída de som não está disponível."));
+  if (microphoneChanged) void startMicrophone();
+}
+
+let opening = Promise.resolve();
+function startMicrophone() {
+  opening = opening.then(async () => {
+    microphone?.close();
+    microphone = null;
+    const link = $("link-microphone");
+    const options = { deviceId: values["listen.microphone"], cleanup: values["listen.cleanup"] };
+    const send = (block) => midnight.microphone(block);
+    try {
+      microphone = await openMicrophone(options, send).catch((err) => {
+        // The chosen device may be unplugged: use the default one meanwhile.
+        if (!options.deviceId) throw err;
+        showProblem("O microfone escolhido não está disponível. Estou usando o padrão do Windows.");
+        return openMicrophone({ ...options, deviceId: "" }, send);
+      });
+      microphone.track.onended = () => void startMicrophone();
+      link.dataset.online = true;
+      link.querySelector("span").textContent = "ativo";
+      link.title = microphone.track.label;
+    } catch (err) {
+      link.dataset.online = false;
+      link.querySelector("span").textContent = "indisponível";
+      showProblem(`Não consegui abrir o microfone: ${err.message}`);
+    }
+  });
+  return opening;
+}
+
+let devicesTimer = null;
+navigator.mediaDevices.addEventListener("devicechange", () => {
+  clearTimeout(devicesTimer);
+  devicesTimer = setTimeout(startMicrophone, 800);
+});
+
 // ---- Start ----
 
 const initial = await request("ready");
-document.body.dataset.mode = initial.mode;
+setMode(initial);
 setState(initial.state);
-setChrome(initial.chrome);
+setBrowsers(initial);
 showPermissions(initial.permissions);
-setPressed($("wake"), initial.wakeEnabled);
-$("wake").disabled = !initial.wakeAvailable;
-setPressed($("voice"), !initial.muted);
-$("talk").title = `Falar (${initial.shortcuts.talk.replace("Control", "Ctrl")})`;
-$("stop").title = `Parar tudo (${initial.shortcuts.stop.replace("Control", "Ctrl")})`;
+preferences.load(initial);
+applySettings(initial.values);
+showModels(initial.models);
 initial.problems.forEach(showProblem);
-
-const online = new MutationObserver(() => {
-  if (document.body.dataset.state === "offline") return;
-  online.disconnect();
-  void loadModels();
-});
-online.observe(document.body, { attributeFilter: ["data-state"] });
-
-const link = $("link-microphone");
-try {
-  microphone = await openMicrophone((block) => midnight.microphone(block));
-  link.dataset.online = true;
-  link.querySelector("span").textContent = "ativo";
-  link.title = microphone.track.label;
-} catch (err) {
-  link.dataset.online = false;
-  link.querySelector("span").textContent = "indisponível";
-  showProblem(`Não consegui abrir o microfone: ${err.message}`);
-}
+if (initial.needsSetup) preferences.open("ai");
 
 if (navigator.getBattery) {
   const battery = await navigator.getBattery();

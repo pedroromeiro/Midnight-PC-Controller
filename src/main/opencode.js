@@ -1,30 +1,9 @@
 import { EventEmitter } from "node:events";
+import { parseEventStream } from "./http.js";
+import { REDO, withoutLeak } from "./leaks.js";
 
-const RETRY_MS = 3000;
-
-export async function* parseEventStream(body) {
-  const decoder = new TextDecoder();
-  let buffer = "";
-  for await (const chunk of body) {
-    buffer += decoder.decode(chunk, { stream: true });
-    const blocks = buffer.split(/\r?\n\r?\n/);
-    buffer = blocks.pop();
-    for (const block of blocks) {
-      const data = block
-        .split(/\r?\n/)
-        .filter((line) => line.startsWith("data:"))
-        .map((line) => line.slice(5).trimStart())
-        .join("\n");
-      if (data) yield JSON.parse(data);
-    }
-  }
-}
-
-export function parseModel(reference) {
-  const [providerID, ...rest] = reference.split("/");
-  const [id, variant] = rest.join("/").split("#");
-  return { providerID, id, ...(variant ? { variant } : {}) };
-}
+const RETRY_MS = 1500;
+const DISCOVERY_MS = 15000;
 
 export class OpenCodeClient extends EventEmitter {
   #credentials = null;
@@ -32,13 +11,12 @@ export class OpenCodeClient extends EventEmitter {
   #closed = false;
   #owned = new Map();
 
-  constructor({ readCredentials, startService, directory, agent, model }) {
+  constructor({ connect, directory, agent }) {
     super();
-    this.readCredentials = readCredentials;
-    this.startService = startService;
+    this.connect = connect;
     this.directory = directory;
     this.agent = agent;
-    this.model = parseModel(model);
+    this.model = null;
     this.online = false;
   }
 
@@ -55,7 +33,7 @@ export class OpenCodeClient extends EventEmitter {
       try {
         message = JSON.parse(text).message || message;
       } catch {}
-      throw new Error(`OpenCode respondeu ${response.status}: ${message}`);
+      throw new Error(`A inteligência respondeu ${response.status}: ${message}`);
     }
     return text ? JSON.parse(text) : null;
   }
@@ -65,22 +43,11 @@ export class OpenCodeClient extends EventEmitter {
     return { authorization: `Basic ${basic}`, "content-type": "application/json" };
   }
 
-  async #ensureService() {
-    this.#credentials = await this.readCredentials();
-    try {
-      await this.request("GET", "/api/info", undefined, 4000);
-    } catch {
-      await this.startService();
-      this.#credentials = await this.readCredentials();
-      await this.request("GET", "/api/info", undefined, 10000);
-    }
-  }
-
   async run() {
     while (!this.#closed) {
       try {
-        await this.#ensureService();
         this.#abort = new AbortController();
+        this.#credentials = await this.connect();
         const response = await fetch(this.#credentials.baseUrl + "/api/event", {
           headers: this.#headers(),
           signal: this.#abort.signal,
@@ -89,10 +56,11 @@ export class OpenCodeClient extends EventEmitter {
         this.#setOnline(true);
         for await (const event of parseEventStream(response.body)) this.emit("event", event);
       } catch (err) {
-        if (!this.#closed) this.emit("problem", err.message);
+        if (!this.#closed && !this.#abort?.signal.aborted) this.emit("problem", err.message);
       }
       this.#setOnline(false);
-      if (!this.#closed) await new Promise((resolve) => setTimeout(resolve, RETRY_MS));
+      const pause = this.#abort?.signal.aborted ? 0 : RETRY_MS;
+      if (!this.#closed) await new Promise((resolve) => setTimeout(resolve, pause));
     }
   }
 
@@ -102,12 +70,24 @@ export class OpenCodeClient extends EventEmitter {
     this.emit("online", online);
   }
 
+  /** Drops the connection and waits for run() to connect() again. */
+  async reconnect(timeout = 45000) {
+    this.#setOnline(false);
+    this.#abort?.abort();
+    const deadline = AbortSignal.timeout(timeout);
+    while (!this.online) {
+      if (deadline.aborted) throw new Error("A inteligência não voltou a responder.");
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+  }
+
   close() {
     this.#closed = true;
     this.#abort?.abort();
   }
 
   async createSession() {
+    if (!this.model) throw new Error("Escolha um modelo nas configurações.");
     const { data } = await this.request("POST", "/api/session", {
       title: "Midnight APX",
       agent: this.agent,
@@ -139,25 +119,33 @@ export class OpenCodeClient extends EventEmitter {
     return owned;
   }
 
-  // Models of the provider in use. Only these fields leave this module: the
-  // full response carries the provider's API key.
-  async models() {
-    const { data } = await this.request("GET", "/api/model");
-    return data
-      .filter((model) => model.providerID === this.model.providerID)
-      .filter((model) => model.enabled && model.capabilities?.tools)
-      .map((model) => ({
-        ref: `${model.providerID}/${model.id}`,
-        name: model.name,
-        vision: model.capabilities.input.includes("image"),
-      }));
+  // Models that can use tools. The list fills in a moment after the server
+  // starts. Only these fields leave this module: the full response carries the
+  // provider's API key.
+  async models(providerID) {
+    const location = `?location[directory]=${encodeURIComponent(this.directory)}`;
+    const deadline = Date.now() + DISCOVERY_MS;
+    for (;;) {
+      const { data } = await this.request("GET", `/api/model${location}`);
+      const found = data.filter(
+        (model) => model.providerID === providerID && model.enabled && model.capabilities?.tools,
+      );
+      if (found.length || Date.now() > deadline) {
+        return found
+          .sort((a, b) => (b.time?.released ?? 0) - (a.time?.released ?? 0))
+          .map((model) => ({
+            id: model.id,
+            name: model.name ?? model.id,
+            vision: model.capabilities.input.includes("image"),
+          }));
+      }
+      await new Promise((resolve) => setTimeout(resolve, 400));
+    }
   }
 
-  async setModel(reference, sessionID) {
-    this.model = parseModel(reference);
-    if (sessionID) {
-      await this.request("POST", `/api/session/${sessionID}/model`, { model: this.model });
-    }
+  async setModel(model, sessionID) {
+    this.model = model;
+    if (sessionID) await this.request("POST", `/api/session/${sessionID}/model`, { model });
   }
 
   prompt(id, text) {
@@ -179,7 +167,7 @@ export class OpenCodeClient extends EventEmitter {
     return data
       .reverse()
       .map((message) => ({ id: message.id, role: message.type, text: messageText(message) }))
-      .filter((message) => ["user", "assistant"].includes(message.role) && message.text);
+      .filter((message) => ["user", "assistant"].includes(message.role) && message.text && message.text !== REDO);
   }
 }
 
@@ -187,7 +175,7 @@ function messageText(message) {
   if (message.type === "user") return message.text;
   return (message.content ?? [])
     .filter((part) => part.type === "text")
-    .map((part) => part.text)
+    .map((part) => withoutLeak(part.text).text)
     .join("\n\n")
     .trim();
 }

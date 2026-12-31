@@ -1,4 +1,8 @@
 node_modules/
+vendor/
+dist/
 extension/pairing.json
 agent/memory/
-config.json
+agent/opencode.jsonc
+agent/.opencode/
+mcp/*.js

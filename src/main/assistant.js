@@ -2,11 +2,14 @@
 // the HUD what is going on.
 
 import { EventEmitter } from "node:events";
-import { describeTool, needsScreen } from "./labels.js";
+import { describePermission, describeTool, needsScreen } from "./labels.js";
+import { REDO, safeSoFar, withoutLeak } from "./leaks.js";
 
 const ACK_DELAY_MS = 3500;
 const ACKS = ["Certo.", "Um instante.", "Já vejo isso.", "Deixa comigo."];
-const PREROLL_CHUNKS = 6;
+// 1.6 s, enough to include the whole wake word.
+const PREROLL_CHUNKS = 20;
+const MAX_REDOS = 2;
 
 export class Assistant extends EventEmitter {
   #turn = null;
@@ -20,12 +23,21 @@ export class Assistant extends EventEmitter {
   #spokenTurn = false;
   #lastText = "";
   #opening = null;
+  #texts = new Map();
+  #leaked = new Set();
+  #redos = 0;
 
-  constructor({ client, speech, startTurn, wakeWord, cancelBrowser, store }) {
+  constructor({ client, speech, startTurn, cancelBrowser, store }) {
     super();
-    Object.assign(this, { client, speech, startTurn, wakeWord, cancelBrowser, store });
+    Object.assign(this, { client, speech, startTurn, cancelBrowser, store });
     this.sessionID = null;
+    this.wakeWord = null;
     this.wakeEnabled = true;
+    // While the settings test the wake word, hearing it does not open a turn.
+    this.testingWake = false;
+    this.confirmWake = true;
+    this.fillers = true;
+    this.followUp = true;
 
     // One at a time: checking who owns a session is asynchronous.
     let events = Promise.resolve();
@@ -64,8 +76,7 @@ export class Assistant extends EventEmitter {
       const saved = this.store.get("sessionID");
       if (saved && (await this.client.sessionExists(saved))) {
         this.sessionID = saved;
-        const model = this.store.get("model");
-        if (model) await this.client.setModel(model, saved);
+        if (this.client.model) await this.client.setModel(this.client.model, saved);
         this.emit("ui", { type: "history", messages: await this.client.history(saved) });
       }
     } catch (err) {
@@ -88,9 +99,8 @@ export class Assistant extends EventEmitter {
     this.emit("ui", { type: "history", messages: [] });
   }
 
-  async setModel(reference) {
-    await this.client.setModel(reference, this.sessionID);
-    this.store.set("model", reference);
+  setModel(model) {
+    return this.client.setModel(model, this.sessionID);
   }
 
   // ---- Input ----
@@ -101,6 +111,7 @@ export class Assistant extends EventEmitter {
     this.speech.stop();
     this.#spokenTurn = spoken;
     this.#lastText = "";
+    this.#redos = 0;
     try {
       await this.client.prompt(await this.#session(), message);
       this.#scheduleAck();
@@ -116,7 +127,10 @@ export class Assistant extends EventEmitter {
     }
     this.#preroll.push(chunk);
     if (this.#preroll.length > PREROLL_CHUNKS) this.#preroll.shift();
-    if (this.wakeEnabled && this.wakeWord?.detect(chunk)) this.listen({ preroll: this.#preroll });
+    if (!this.wakeEnabled && !this.testingWake) return;
+    if (!this.wakeWord?.detect(chunk)) return;
+    if (this.testingWake) this.emit("ui", { type: "wake-heard" });
+    else this.listen({ preroll: this.#preroll, woken: true });
   }
 
   toggleTalk() {
@@ -124,10 +138,10 @@ export class Assistant extends EventEmitter {
     else this.listen();
   }
 
-  listen({ preroll = [], followUp = false } = {}) {
+  listen({ preroll = [], followUp = false, woken = false } = {}) {
     if (this.#turn) return;
     if (!this.client.online) {
-      this.emit("ui", { type: "problem", message: "Ainda estou me conectando ao OpenCode." });
+      this.emit("ui", { type: "problem", message: "Ainda estou conectando. Tente de novo em instantes." });
       return;
     }
     this.speech.stop();
@@ -141,10 +155,16 @@ export class Assistant extends EventEmitter {
     this.#turn = turn;
     this.#preroll = [];
     this.emit("ui", { type: "listening", followUp });
+    turn.on("working", () => this.emit("ui", { type: "hearing", text: "Entendendo" }));
     turn.on("interim", (text) => this.emit("ui", { type: "hearing", text }));
     turn.on("done", (text) => {
       this.#closeTurn();
-      if (text) void this.send(text, { spoken: true });
+      // The local detector can be fooled by similar words. The transcript tells.
+      if (woken && this.confirmWake && !turn.heardWakeWord) {
+        if (text) this.emit("ui", { type: "ignored" });
+      } else if (text) {
+        void this.send(text, { spoken: true });
+      }
     });
     turn.on("failed", (message) => {
       this.#closeTurn();
@@ -162,7 +182,7 @@ export class Assistant extends EventEmitter {
   // A reply that ends in a question reopens the microphone, so the user can
   // answer without repeating the wake word.
   #maybeFollowUp() {
-    if (!this.#spokenTurn || this.#turn || this.#running.size) return;
+    if (!this.followUp || !this.#spokenTurn || this.#turn || this.#running.size) return;
     if (!/\?\s*$/.test(this.#lastText)) return;
     this.#lastText = "";
     this.listen({ followUp: true });
@@ -170,7 +190,7 @@ export class Assistant extends EventEmitter {
 
   #scheduleAck() {
     clearTimeout(this.#ackTimer);
-    if (!this.#spokenTurn) return;
+    if (!this.#spokenTurn || !this.fillers) return;
     this.#ackTimer = setTimeout(() => {
       if (!this.#running.size || this.speech.active || this.#turn) return;
       this.speech.say(ACKS[this.#ackIndex++ % ACKS.length]);
@@ -188,7 +208,7 @@ export class Assistant extends EventEmitter {
     const sessions = new Set([...this.#running, this.sessionID].filter(Boolean));
     const results = await Promise.allSettled([...sessions].map((id) => this.client.interrupt(id)));
     if (results.some((result) => result.status === "rejected")) {
-      this.emit("ui", { type: "problem", message: "Não consegui interromper o OpenCode." });
+      this.emit("ui", { type: "problem", message: "Não consegui interromper a tarefa." });
     }
     this.emit("ui", { type: "halted" });
   }
@@ -214,7 +234,16 @@ export class Assistant extends EventEmitter {
       case "session.execution.failed":
         this.#running.delete(sessionID);
         this.#tools.clear();
+        this.#texts.clear();
         clearTimeout(this.#ackTimer);
+        if (this.#leaked.delete(sessionID) && type.endsWith("succeeded")) {
+          if (this.#redos++ < MAX_REDOS) {
+            await this.client.prompt(sessionID, REDO);
+            break;
+          }
+          this.emit("ui", { type: "problem", message: "O modelo não conseguiu usar as ferramentas. Tente de novo ou troque de modelo." });
+          if (this.#spokenTurn) this.speech.say("Não consegui executar isso.");
+        }
         if (type.endsWith("failed")) {
           const message = data.error?.message ?? "erro desconhecido";
           this.emit("ui", { type: "problem", message: `O modelo falhou: ${message}` });
@@ -224,20 +253,30 @@ export class Assistant extends EventEmitter {
         if (!this.speech.active) this.#maybeFollowUp();
         break;
       case "session.inbox.enqueued":
-        if (data.item?.type === "user") {
+        if (data.item?.type === "user" && data.item.payload.text !== REDO) {
           this.emit("ui", { type: "message", id: data.inboxID, role: "user", text: data.item.payload.text });
         }
         break;
-      case "session.text.delta":
+      case "session.text.delta": {
         clearTimeout(this.#ackTimer);
-        this.speech.feed(this.#textKey(data), data.delta);
-        this.emit("ui", { type: "delta", id: this.#textKey(data), delta: data.delta });
+        const key = this.#textKey(data);
+        const text = this.#texts.get(key) ?? { raw: "", shown: 0 };
+        text.raw += data.delta;
+        this.#texts.set(key, text);
+        this.#showText(key, text, safeSoFar(text.raw));
         break;
-      case "session.text.ended":
-        this.#lastText = data.text;
-        this.speech.finish(this.#textKey(data));
-        this.emit("ui", { type: "message", id: this.#textKey(data), role: "assistant", text: data.text });
+      }
+      case "session.text.ended": {
+        const key = this.#textKey(data);
+        const { text, leaked } = withoutLeak(data.text);
+        if (leaked) this.#leaked.add(sessionID);
+        this.#showText(key, this.#texts.get(key) ?? { shown: 0 }, text);
+        this.#texts.delete(key);
+        this.#lastText = text;
+        this.speech.finish(key);
+        if (text) this.emit("ui", { type: "message", id: key, role: "assistant", text });
         break;
+      }
       case "session.tool.input.started":
         clearTimeout(this.#ackTimer);
         this.#tools.set(data.id, { name: data.name, started: Date.now() });
@@ -245,6 +284,7 @@ export class Assistant extends EventEmitter {
       case "session.tool.called": {
         const tool = this.#tools.get(data.id);
         if (!tool) break;
+        tool.input = data.input;
         if (needsScreen(tool.name, data.input)) this.emit("needs-screen");
         this.emit("ui", {
           type: "action",
@@ -271,8 +311,7 @@ export class Assistant extends EventEmitter {
         this.#permissions.set(data.id, {
           id: data.id,
           sessionID,
-          action: data.action,
-          resources: data.resources,
+          ...describePermission(data, this.#tools.get(data.source?.id)?.input),
         });
         this.emit("ui", { type: "permissions", requests: this.permissions });
         this.speech.say("Preciso da sua autorização. Veja na tela.");
@@ -283,6 +322,14 @@ export class Assistant extends EventEmitter {
         break;
     }
     this.#refresh();
+  }
+
+  #showText(key, progress, visible) {
+    const delta = visible.slice(progress.shown);
+    if (!delta) return;
+    progress.shown = visible.length;
+    this.speech.feed(key, delta);
+    this.emit("ui", { type: "delta", id: key, delta });
   }
 
   #textKey(data) {

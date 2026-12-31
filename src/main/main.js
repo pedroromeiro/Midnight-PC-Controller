@@ -1,32 +1,41 @@
 import path from "node:path";
+import { cpSync, mkdirSync, readFileSync } from "node:fs";
 import fs from "node:fs/promises";
 import {
   app,
   BrowserWindow,
   Menu,
   Tray,
+  clipboard,
+  dialog,
   globalShortcut,
   ipcMain,
   nativeImage,
   protocol,
+  safeStorage,
   screen,
   session,
   shell,
 } from "electron";
-import { AGENT_DIR, EXTENSION_ID, ROOT, loadConfig, loadPairing, toWslPath } from "./config.js";
+import { AI_PROVIDERS, checkAI, findProvider, missingForAI, pickModel } from "./ai.js";
 import { Assistant } from "./assistant.js";
+import { Backend } from "./backend.js";
+import { family, findBrowsers, openGuide, writeGuide } from "./browsers.js";
+import { EXTENSION_ID, HUB_PORT, RESOURCES, ROOT, loadPairing } from "./config.js";
 import { Hub } from "./hub.js";
 import { OpenCodeClient } from "./opencode.js";
+import { ORB_WINDOW, cornerBox, orbBox, placeOrb } from "./orb-place.js";
+import { Settings } from "./settings.js";
 import { createStore } from "./store.js";
 import { startTelemetry } from "./telemetry.js";
-import { keepAlive, readServiceCredentials, readVoiceKeys, startService } from "./wsl.js";
+import { SUGGESTED_WORDS } from "./voice/keywords.js";
 import { Speech } from "./voice/speech.js";
-import { Turn, buildLiveSetup, buildLiveUrl } from "./voice/transcriber.js";
-import { createWakeWord } from "./voice/wake-word.js";
+import { STT_PROVIDERS, createTurn, tryTranscription } from "./voice/stt.js";
+import { TTS_PROVIDERS, listVoices, synthesize } from "./voice/tts.js";
+import { createSpeechDetector, createWakeWord } from "./voice/wake-word.js";
 
 const ORIGIN = "midnight://app";
 const PANEL = { width: 1240, height: 760 };
-const ORB = { width: 460, height: 240 };
 const TYPES = {
   ".html": "text/html",
   ".js": "text/javascript",
@@ -43,12 +52,18 @@ if (!app.requestSingleInstanceLock()) app.quit();
 else app.whenReady().then(start);
 
 async function start() {
-  const config = loadConfig();
-  const store = createStore(path.join(app.getPath("userData"), "state.json"));
+  const dataDir = app.getPath("userData");
+  const modelsDir = path.join(RESOURCES, "models");
+  const extensionDir = path.join(dataDir, "extension");
+  const store = createStore(path.join(dataDir, "state.json"));
+  const settings = new Settings(path.join(dataDir, "settings.json"), {
+    encrypt: (text) => safeStorage.encryptString(text).toString("base64"),
+    decrypt: (data) => safeStorage.decryptString(Buffer.from(data, "base64")),
+  });
   const problems = [];
 
   serveInterface();
-  const window = createWindow();
+  const window = createWindow(settings.get("window.onTop"));
   let mode = "panel";
   let shownInitially = false;
 
@@ -62,28 +77,67 @@ async function start() {
 
   // ---- Window modes ----
 
+  let side = settings.get("window.corner");
+
+  function orbPlace() {
+    const saved = store.get("orb");
+    if (saved) return placeOrb(saved, screen.getDisplayNearestPoint(saved).workArea);
+    const { workArea } = screen.getDisplayMatching(window.getBounds());
+    return placeOrb(cornerBox(workArea, settings.get("window.corner")), workArea);
+  }
+
+  function panelBounds() {
+    const { workArea } = screen.getDisplayMatching(window.getBounds());
+    const width = Math.min(PANEL.width, workArea.width);
+    const height = Math.min(PANEL.height, workArea.height);
+    return {
+      x: Math.round(workArea.x + (workArea.width - width) / 2),
+      y: Math.round(workArea.y + (workArea.height - height) / 2),
+      width,
+      height,
+    };
+  }
+
   function setMode(next, { focus = false } = {}) {
     mode = next;
-    const { workArea } = screen.getDisplayMatching(window.getBounds());
-    const size = next === "panel" ? PANEL : ORB;
-    const width = Math.min(size.width, workArea.width);
-    const height = Math.min(size.height, workArea.height);
-    window.setBounds(
-      next === "panel"
-        ? {
-            x: Math.round(workArea.x + (workArea.width - width) / 2),
-            y: Math.round(workArea.y + (workArea.height - height) / 2),
-            width,
-            height,
-          }
-        : { x: workArea.x + workArea.width - width, y: workArea.y + workArea.height - height, width, height },
-    );
+    if (next === "panel") {
+      window.setBounds(panelBounds());
+    } else {
+      const place = orbPlace();
+      side = place.side;
+      window.setBounds(place.bounds);
+    }
     window.setIgnoreMouseEvents(next === "orb", { forward: true });
-    ui({ type: "mode", mode });
+    ui({ type: "mode", mode, side });
     if (!shownInitially) return;
     if (focus) window.show();
     else window.showInactive();
   }
+
+  // The renderer only says when to move: the cursor position comes from the
+  // system, which is right even between monitors with different scales.
+  let grabbed = null;
+  const drag = {
+    start() {
+      if (mode !== "orb") return;
+      const cursor = screen.getCursorScreenPoint();
+      const { x, y } = window.getBounds();
+      grabbed = { x: cursor.x - x, y: cursor.y - y };
+    },
+    move() {
+      if (!grabbed) return;
+      const cursor = screen.getCursorScreenPoint();
+      window.setBounds({ ...ORB_WINDOW, x: cursor.x - grabbed.x, y: cursor.y - grabbed.y });
+    },
+    end() {
+      if (!grabbed) return;
+      grabbed = null;
+      const { workArea } = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
+      const { box } = placeOrb(orbBox(window.getBounds(), side), workArea);
+      store.set("orb", box);
+      setMode("orb");
+    },
+  };
 
   const togglePanel = () => {
     const open = mode === "panel" && window.isVisible() && window.isFocused();
@@ -92,77 +146,299 @@ async function start() {
 
   // ---- Services ----
 
-  const keys = await readVoiceKeys().catch(() => ({ gemini: null, fish: null }));
-  const stopKeepAlive = keepAlive();
-
-  const hub = new Hub({
-    port: config.hubPort,
-    token: loadPairing(config.hubPort),
-    extensionId: EXTENSION_ID,
+  // Chrome loads the extension from this folder, so it has to stay in place
+  // when the app is updated.
+  cpSync(path.join(RESOURCES, "extension"), extensionDir, {
+    recursive: true,
+    filter: (source) => path.basename(source) !== "pairing.json",
   });
-  hub.on("extension", (online) => ui({ type: "chrome", online }));
+  const pairingFile = path.join(extensionDir, "pairing.json");
+  const hub = new Hub({
+    port: HUB_PORT,
+    token: loadPairing(HUB_PORT, pairingFile),
+    extensionId: EXTENSION_ID,
+    extensionVersion: JSON.parse(readFileSync(path.join(extensionDir, "manifest.json"), "utf8")).version,
+  });
+  const guideFile = path.join(dataDir, "instalar-extensao.html");
+  writeGuide(guideFile, extensionDir);
   await hub
     .start()
-    .catch((err) => report(`A ponte com o Chrome não abriu na porta ${config.hubPort}: ${err.message}`));
+    .catch((err) => report(`A ponte com os navegadores não abriu na porta ${HUB_PORT}: ${err.message}`));
 
-  let wakeWord = null;
-  try {
-    wakeWord = createWakeWord({ modelsDir: path.join(ROOT, "models"), ...config.wakeWord });
-  } catch (err) {
-    report(`A ativação por voz não carregou: ${err.message}`);
-  }
-
-  const client = new OpenCodeClient({
-    readCredentials: readServiceCredentials,
-    startService,
-    directory: toWslPath(AGENT_DIR),
-    agent: config.agent,
-    model: store.get("model", config.model),
+  const backend = new Backend({
+    settings,
+    resources: RESOURCES,
+    dataDir,
+    node: process.execPath,
+    pairingFile,
   });
-  const speech = new Speech({ apiKey: keys.fish, voice: config.voice });
-  speech.muted = store.get("muted", false);
+  const client = new OpenCodeClient({
+    connect: () => backend.start(),
+    directory: backend.agentDir,
+    agent: "midnight",
+  });
+
+  const speech = new Speech({ synthesize: (text, signal) => synthesize(settings, text, signal) });
   speech.on("audio", (chunk) => ui({ type: "audio", chunk }));
-  speech.on("fallback", (text) => ui({ type: "speak", text }));
+  speech.on("fallback", (text) =>
+    ui({ type: "speak", text, voice: settings.get("tts.windows.voice"), speed: settings.get("tts.speed") }),
+  );
   speech.on("stopped", () => ui({ type: "silence" }));
 
+  const speechDetector = () => createSpeechDetector({ modelsDir });
   const assistant = new Assistant({
     client,
     speech,
-    wakeWord,
     store,
     cancelBrowser: () => hub.cancelAll("Interrompido pelo usuário."),
-    startTurn({ preroll }) {
-      if (!keys.gemini) throw new Error("Não encontrei a chave GEMINI_API_KEY para transcrever a sua voz.");
-      return new Turn({
-        url: buildLiveUrl(keys.gemini),
-        setup: buildLiveSetup(config.transcriptionModel, config.language),
-        preroll,
-      });
-    },
+    startTurn: ({ preroll }) => createTurn(settings, { preroll, createSpeechDetector: speechDetector }),
   });
-  assistant.wakeEnabled = Boolean(wakeWord) && store.get("wakeEnabled", config.wakeWord.enabled);
   assistant.on("ui", ui);
   // The panel must not cover the window the agent is working on.
   assistant.on("needs-screen", () => {
     if (mode === "panel" && window.isVisible()) setMode("orb");
   });
-  if (!keys.fish) report("Não encontrei a chave FISHAUDIO_API_KEY. Vou usar a voz do Windows.");
 
   const stopTelemetry = startTelemetry({
     isVisible: () => mode === "panel" && window.isVisible(),
     onSample: (sample) => ui({ type: "telemetry", ...sample }),
   });
 
+  // ---- Model ----
+
+  let models = { options: [], current: "", problem: missingForAI(settings) };
+  let connecting = Promise.resolve();
+
+  function publishModels(next) {
+    models = next;
+    ui({ type: "models", ...models });
+    return models;
+  }
+
+  function useModel(id) {
+    const providerID = settings.get("ai.provider");
+    return assistant.setModel(id ? { providerID, id } : null).catch((err) => report(err.message));
+  }
+
+  async function listModels(allowed = null) {
+    const provider = findProvider(AI_PROVIDERS, settings.get("ai.provider"));
+    const all = await client.models(provider.id);
+    const usable = allowed && all.filter(({ id }) => [...allowed].some((name) => name.startsWith(id)));
+    const options = usable?.length ? usable : all;
+    const current = pickModel(provider, options, settings.get(`ai.${provider.id}.model`));
+    await useModel(current);
+    const problem = options.length ? null : `${provider.name} não informou nenhum modelo que use ferramentas.`;
+    return publishModels({ options, current, problem });
+  }
+
+  // The key reaches OpenCode through its environment, so a new one needs a restart.
+  function connectAI() {
+    connecting = connecting.then(async () => {
+      publishModels({ options: [], current: "", problem: null, loading: true });
+      try {
+        const missing = missingForAI(settings);
+        if (missing) throw new Error(missing);
+        const allowed = await checkAI(settings);
+        await backend.stop();
+        await client.reconnect();
+        return await listModels(allowed);
+      } catch (err) {
+        return publishModels({ options: [], current: "", problem: err.message });
+      }
+    });
+    return connecting;
+  }
+
+  client.on("online", (online) => {
+    if (online && !models.loading && !missingForAI(settings)) {
+      listModels().catch((err) => publishModels({ options: [], current: "", problem: err.message }));
+    }
+  });
+
+  // ---- Settings ----
+
+  function loadWakeWord() {
+    try {
+      assistant.wakeWord = createWakeWord({
+        modelsDir,
+        keywordsFile: path.join(dataDir, "keywords.txt"),
+        word: settings.get("wake.word"),
+        sensitivity: settings.get("wake.sensitivity"),
+      });
+    } catch (err) {
+      report(`A ativação por voz não carregou: ${err.message}`);
+    }
+  }
+
+  const actions = {
+    talk: () => assistant.toggleTalk(),
+    panel: togglePanel,
+    stop: () => void assistant.stop(),
+  };
+  function registerShortcuts() {
+    globalShortcut.unregisterAll();
+    for (const [name, action] of Object.entries(actions)) {
+      const accelerator = settings.get(`shortcut.${name}`);
+      if (accelerator && !globalShortcut.register(accelerator, action)) {
+        report(`O atalho ${accelerator.replace("Control", "Ctrl")} já está em uso por outro programa.`);
+      }
+    }
+  }
+
+  function applySimple() {
+    assistant.wakeEnabled = settings.get("wake.enabled");
+    assistant.confirmWake = settings.get("wake.confirm");
+    assistant.followUp = settings.get("listen.followUp");
+    assistant.fillers = settings.get("tts.fillers");
+    speech.muted = !settings.get("tts.enabled");
+    window.setAlwaysOnTop(settings.get("window.onTop"));
+  }
+
+  mkdirSync(dataDir, { recursive: true });
+  loadWakeWord();
+  applySimple();
+  registerShortcuts();
+
+  settings.on("change", (name, value) => {
+    const provider = settings.get("ai.provider");
+    if (name === "wake.word" || name === "wake.sensitivity") loadWakeWord();
+    if (name.startsWith("shortcut.")) registerShortcuts();
+    if (name === "tts.enabled" && !value) speech.stop();
+    if (name === "window.corner") {
+      store.set("orb", null);
+      if (mode === "orb") setMode("orb");
+    }
+    if (name === "ai.autonomy" || name === "ai.instructions") backend.writeConfig();
+    if (name === `ai.${provider}.model`) void useModel(value).then(() => publishModels({ ...models, current: value }));
+    if (["ai.provider", `key.${provider}`, `ai.${provider}.baseURL`].includes(name)) void connectAI();
+    applySimple();
+    ui({ type: "settings", values: settings.values(), keys: settings.savedKeys() });
+  });
+
+  settings.on("replaced", () => {
+    loadWakeWord();
+    registerShortcuts();
+    applySimple();
+    void connectAI();
+    ui({ type: "settings", values: settings.values(), keys: settings.savedKeys() });
+  });
+
+  const FILTERS = [{ name: "Configurações do Midnight", extensions: ["json"] }];
+
+  async function exportSettings(withKeys) {
+    const { canceled, filePath } = await dialog.showSaveDialog(window, {
+      title: "Exportar configurações",
+      defaultPath: path.join(app.getPath("documents"), "Midnight APX.json"),
+      filters: FILTERS,
+    });
+    if (canceled) return null;
+    await fs.writeFile(filePath, JSON.stringify(settings.export({ withKeys }), null, 2));
+    return `Salvo em ${filePath}`;
+  }
+
+  async function importSettings() {
+    const { canceled, filePaths } = await dialog.showOpenDialog(window, {
+      title: "Importar configurações",
+      filters: FILTERS,
+      properties: ["openFile"],
+    });
+    if (canceled) return null;
+    const { imported, keys, skipped } = settings.import(await fs.readFile(filePaths[0], "utf8"));
+    const parts = [`Importei ${imported} configurações`, keys ? ` e ${keys === 1 ? "1 chave" : `${keys} chaves`}` : ""];
+    if (skipped) parts.push(`. ${skipped} não eram válidas e ficaram de fora`);
+    return `${parts.join("")}.`;
+  }
+
+  // Someone who only has one key should be able to talk right after typing it.
+  function shareKey(id) {
+    const provider = findProvider(STT_PROVIDERS, settings.get("stt.provider"));
+    if (provider.keyOptional || settings.key(provider.key)) return;
+    const usable = STT_PROVIDERS.find((candidate) => candidate.key === id);
+    if (usable) settings.set("stt.provider", usable.id);
+  }
+
+  // ---- Extension ----
+
+  let installing = null;
+
+  async function listBrowsers() {
+    const connected = new Set(hub.browsers.map(family));
+    const seen = new Set(store.get("browsers") ?? []);
+    return (await findBrowsers()).map(({ name, exe }) => ({
+      name,
+      exe,
+      connected: connected.has(family(name)),
+      installed: seen.has(family(name)),
+    }));
+  }
+
+  function guideNext() {
+    const browser = installing.queue.shift();
+    if (!browser) {
+      installing = null;
+      setMode("panel", { focus: true });
+      ui({ type: "open-settings", tab: "chrome" });
+      return;
+    }
+    installing.step++;
+    // The panel would cover the steps.
+    setMode("orb");
+    const place = installing.total > 1 ? ` (${installing.step} de ${installing.total})` : "";
+    ui({ type: "caption", text: `Adicione a extensão no ${browser.name}${place}` });
+    openGuide(browser.exe, guideFile);
+  }
+
+  async function installIn(name) {
+    const missing = (await listBrowsers()).filter((browser) => (name ? browser.name === name : !browser.installed));
+    if (!missing.length) return "Todos os navegadores encontrados já têm a extensão.";
+    installing = { queue: missing, total: missing.length, step: 0, known: hub.browsers.length };
+    guideNext();
+    return null;
+  }
+
+  hub.on("browsers", (browsers) => {
+    const seen = new Set([...(store.get("browsers") ?? []), ...browsers.map(family)]);
+    store.set("browsers", [...seen]);
+    ui({ type: "browsers", browsers, installed: true });
+    if (!installing) return;
+    const added = browsers.length > installing.known;
+    installing.known = browsers.length;
+    if (added) guideNext();
+  });
+
   // ---- Interface requests ----
+
+  const describe = (providers) =>
+    providers.map(({ id, name, key, keyPage, keyOptional = false, fields = [], models: ids = [] }) => ({
+      id,
+      name,
+      key: key ?? (providers === AI_PROVIDERS ? id : null),
+      keyPage,
+      keyOptional,
+      fields,
+      models: ids,
+    }));
+  const catalog = {
+    ai: describe(AI_PROVIDERS),
+    stt: describe(STT_PROVIDERS),
+    tts: describe(TTS_PROVIDERS),
+    words: SUGGESTED_WORDS,
+  };
 
   const snapshot = () => ({
     mode,
+    side,
     state: assistant.state,
-    chrome: hub.extensionOnline,
-    wakeAvailable: Boolean(wakeWord),
-    wakeEnabled: assistant.wakeEnabled,
-    muted: speech.muted,
-    shortcuts: config.shortcuts,
+    browsers: hub.browsers,
+    installed: Boolean(store.get("browsers")?.length),
+    values: settings.values(),
+    keys: settings.savedKeys(),
+    catalog,
+    models,
+    needsSetup: Boolean(missingForAI(settings)),
+    extensionDir,
+    startsWithWindows: app.getLoginItemSettings(loginItem()).openAtLogin,
+    version: app.getVersion(),
     permissions: assistant.permissions,
     problems,
   });
@@ -171,7 +447,8 @@ async function start() {
     ready: () => {
       if (!shownInitially) {
         shownInitially = true;
-        if (process.argv.includes("--hidden")) setMode("orb");
+        const hidden = process.argv.includes("--hidden") || settings.get("window.start") === "orb";
+        if (hidden && !missingForAI(settings)) setMode("orb");
         else setMode("panel", { focus: true });
         void client.run();
       }
@@ -181,29 +458,48 @@ async function start() {
     talk: () => assistant.toggleTalk(),
     stop: () => assistant.stop(),
     "new-conversation": () => assistant.newConversation(),
-    models: async () => ({
-      current: `${client.model.providerID}/${client.model.id}`,
-      options: await client.models(),
-    }),
-    "set-model": (reference) => assistant.setModel(String(reference)),
     mode: (next) => setMode(next === "panel" ? "panel" : "orb", { focus: next === "panel" }),
     hide: () => window.hide(),
+    drag: (step) => (Object.hasOwn(drag, step) ? drag[step]() : undefined),
     interactive: (active) => {
       if (mode === "orb") window.setIgnoreMouseEvents(!active, { forward: true });
-    },
-    wake: (enabled) => {
-      assistant.wakeEnabled = Boolean(enabled && wakeWord);
-      store.set("wakeEnabled", Boolean(enabled));
-    },
-    mute: (muted) => {
-      speech.muted = Boolean(muted);
-      store.set("muted", speech.muted);
-      if (muted) speech.stop();
     },
     permission: ({ id, decision }) =>
       assistant.replyPermission(id, decision === "once" ? "once" : "reject"),
     drained: () => speech.drained(),
-    extension: () => shell.openPath(path.join(ROOT, "extension")),
+
+    set: ({ name, value }) => settings.set(String(name), value),
+    "set-key": ({ id, value }) => {
+      const known = [...catalog.ai, ...catalog.stt, ...catalog.tts].some((provider) => provider.key === id);
+      if (!known) throw new Error("Provedor desconhecido.");
+      settings.setKey(id, String(value));
+      if (value) shareKey(id);
+    },
+    "connect-ai": () => connectAI(),
+    voices: () => listVoices(settings),
+    "try-voice": () => {
+      speech.stop();
+      speech.say(`Olá, eu sou o Midnight. É só dizer ${settings.get("wake.word")} e fazer um pedido.`);
+    },
+    "try-transcription": async () => {
+      const recording = await fs.readFile(path.join(ROOT, "assets", "teste.wav"));
+      return tryTranscription(settings, recording.subarray(44), speechDetector);
+    },
+    "test-wake": (active) => {
+      assistant.testingWake = Boolean(active);
+    },
+    "capture-shortcut": (active) => (active ? globalShortcut.unregisterAll() : registerShortcuts()),
+    "start-with-windows": (active) => app.setLoginItemSettings({ ...loginItem(), openAtLogin: Boolean(active) }),
+    browsers: listBrowsers,
+    "install-extension": (name) => installIn(name ? String(name) : null),
+    "open-extension": () => shell.openPath(extensionDir),
+    export: (withKeys) => exportSettings(Boolean(withKeys)),
+    import: () => importSettings(),
+    "copy-extension": () => clipboard.writeText(extensionDir),
+    "key-page": (id) => {
+      const page = [...AI_PROVIDERS, ...STT_PROVIDERS, ...TTS_PROVIDERS].find((provider) => provider.id === id)?.keyPage;
+      if (page) return shell.openExternal(page);
+    },
   };
 
   const trusted = (event) => event.senderFrame?.origin === ORIGIN;
@@ -215,40 +511,27 @@ async function start() {
     if (trusted(event)) assistant.microphone(Buffer.from(chunk));
   });
 
-  // ---- Shortcuts and tray ----
-
-  const actions = {
-    talk: () => assistant.toggleTalk(),
-    panel: togglePanel,
-    stop: () => void assistant.stop(),
-  };
-  for (const [name, accelerator] of Object.entries(config.shortcuts)) {
-    if (!globalShortcut.register(accelerator, actions[name])) {
-      report(`O atalho ${accelerator} já está em uso por outro programa.`);
-    }
-  }
+  // ---- Tray ----
 
   const tray = new Tray(nativeImage.createFromPath(path.join(ROOT, "assets", "tray.png")));
   tray.setToolTip("Midnight APX");
   tray.on("click", () => setMode("panel", { focus: true }));
-  const refreshMenu = () =>
-    tray.setContextMenu(
-      Menu.buildFromTemplate([
-        { label: "Abrir painel", click: () => setMode("panel", { focus: true }) },
-        { label: "Falar", click: actions.talk },
-        { label: "Parar tudo", click: actions.stop },
-        { type: "separator" },
-        {
-          label: "Iniciar com o Windows",
-          type: "checkbox",
-          checked: app.getLoginItemSettings(loginItem()).openAtLogin,
-          click: ({ checked }) => app.setLoginItemSettings({ ...loginItem(), openAtLogin: checked }),
+  tray.setContextMenu(
+    Menu.buildFromTemplate([
+      { label: "Abrir painel", click: () => setMode("panel", { focus: true }) },
+      { label: "Falar", click: actions.talk },
+      { label: "Parar tudo", click: actions.stop },
+      {
+        label: "Configurações",
+        click: () => {
+          setMode("panel", { focus: true });
+          ui({ type: "open-settings" });
         },
-        { type: "separator" },
-        { label: "Sair", click: () => app.quit() },
-      ]),
-    );
-  refreshMenu();
+      },
+      { type: "separator" },
+      { label: "Sair", click: () => app.quit() },
+    ]),
+  );
 
   app.on("second-instance", () => setMode("panel", { focus: true }));
   app.on("window-all-closed", () => app.quit());
@@ -257,14 +540,14 @@ async function start() {
     stopTelemetry();
     client.close();
     hub.close();
-    stopKeepAlive();
+    void backend.stop();
   });
 
   await window.loadURL(`${ORIGIN}/index.html`);
 }
 
 function loginItem() {
-  return { path: process.execPath, args: [ROOT, "--hidden"] };
+  return { path: process.execPath, args: app.isPackaged ? ["--hidden"] : [ROOT, "--hidden"] };
 }
 
 function serveInterface() {
@@ -298,7 +581,7 @@ function serveInterface() {
   );
 }
 
-function createWindow() {
+function createWindow(alwaysOnTop) {
   const window = new BrowserWindow({
     ...PANEL,
     show: false,
@@ -307,7 +590,7 @@ function createWindow() {
     resizable: false,
     maximizable: false,
     fullscreenable: false,
-    alwaysOnTop: true,
+    alwaysOnTop,
     hasShadow: false,
     title: "Midnight APX",
     icon: path.join(ROOT, "assets", "icon.png"),
