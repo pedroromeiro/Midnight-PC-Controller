@@ -43,11 +43,33 @@ test("explica quando a extensão não está conectada", async () => {
   assert.match(result.error, /extensão Midnight APX não está conectada/);
 });
 
+test("abre o navegador fechado e espera a extensão conectar", async () => {
+  const opened = [];
+  let socket = null;
+  hub.openBrowser = async (url) => {
+    opened.push(url);
+    socket = await dial({ type: "hello", role: "extension", token }, { origin });
+    return true;
+  };
+  const waiting = hub.send("open", { url: "exemplo.com" });
+  assert.deepEqual(await waiting, { ok: true, value: "Aberto." });
+  socket.close();
+  await once(hub, "browsers");
+
+  hub.openBrowser = async (url) => opened.push(url) && false;
+  assert.match((await hub.send("open", { url: "exemplo.com" })).error, /Abri a página no navegador padrão. Continue com pc_do/);
+  assert.equal(opened.length, 2);
+  hub.openBrowser = null;
+});
+
 test("leva o comando do servidor MCP até a extensão e devolve a resposta", async () => {
   const extension = await dial({ type: "hello", role: "extension", token }, { origin });
+  const commands = [];
   extension.on("message", (raw) => {
     const { id, command, args } = JSON.parse(raw);
-    extension.send(JSON.stringify({ type: "result", id, ok: true, value: `${command}:${args.url}` }));
+    commands.push([command, args]);
+    const value = command === "read" ? '[0:1] busca "Pesquisar"\n[0:2] link "Comprar mais" (/mais)\n[0:3] botão "Comprar"' : command;
+    extension.send(JSON.stringify({ type: "result", id, ok: true, value }));
   });
 
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), "midnight-"));
@@ -70,9 +92,25 @@ test("leva o comando do servidor MCP até a extensão e devolve a resposta", asy
 
   const started = await ask(1, "initialize", { protocolVersion: "2025-06-18" });
   assert.equal(started.result.protocolVersion, "2025-06-18");
-  assert.ok((await ask(2, "tools/list", {})).result.tools.some((tool) => tool.name === "read"));
-  const opened = await ask(3, "tools/call", { name: "open", arguments: { url: "exemplo.com" } });
-  assert.deepEqual(opened.result.content, [{ type: "text", text: "open:exemplo.com" }]);
+  assert.ok((await ask(2, "tools/list", {})).result.tools.some((tool) => tool.name === "do"));
+  const tabs = await ask(3, "tools/call", { name: "tabs", arguments: {} });
+  assert.deepEqual(tabs.result.content, [{ type: "text", text: "tabs" }]);
+  const page = await ask(5, "tools/call", {
+    name: "do",
+    arguments: { steps: [{ open: "exemplo.com" }, { type: "arroz", enter: true }, { click: "Comprar" }] },
+  });
+  assert.equal(page.result.isError, undefined);
+  assert.deepEqual(
+    commands.filter(([command]) => command !== "read"),
+    [
+      ["tabs", {}],
+      ["open", { url: "exemplo.com", read: false }],
+      ["type", { ref: "0:1", text: "arroz", submit: true, read: false }],
+      ["click", { ref: "0:3", read: false }],
+    ],
+    "acha os elementos pelo nome",
+  );
+  assert.match(page.result.content[0].text, /^Feito: abri exemplo.com; escrevi "arroz"; cliquei em "Comprar"\./);
   assert.equal((await ask(4, "tools/call", { name: "inexistente" })).error.code, -32601);
 
   server.stdin.end();

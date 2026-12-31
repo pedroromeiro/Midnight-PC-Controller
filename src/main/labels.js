@@ -13,32 +13,40 @@ const host = (value) => {
   }
 };
 
+const STEPS = {
+  open: (value) => `Abrindo ${/^https?:/.test(value) ? host(value) : clip(value, 40)}`,
+  goto: (value) => `Indo para ${host(value)}`,
+  go: () => "Navegando",
+  app: (value) => `Indo para ${clip(value, 40)}`,
+  spotify: (value) => `Tocando no Spotify: ${clip(value, 40)}`,
+  volume: (value) => `Volume ${value}`,
+  media: (value) => ({ play: "Continuando", pause: "Pausando", next: "Próxima música", previous: "Música anterior" })[value] ?? "Controlando a música",
+  click: (value) => `Clicando em ${clip(value, 40)}`,
+  type: (value) => `Escrevendo: ${clip(value, 40)}`,
+  select: (value) => `Escolhendo ${clip(value, 40)}`,
+  key: (value) => `Tecla ${value}`,
+  scroll: () => "Rolando",
+};
+
+// The waits are not worth telling.
+function describeSteps({ steps }, fallback) {
+  const labels = (Array.isArray(steps) ? steps : []).flatMap((step) => {
+    const name = Object.keys(STEPS).find((key) => step?.[key] !== undefined);
+    return name ? STEPS[name](step[name]) : [];
+  });
+  return labels.length > 3 ? `${labels.slice(0, 3).join(", ")} e mais ${labels.length - 3}` : labels.join(", ") || fallback;
+}
+
 const LABELS = {
-  pc_list_apps: () => "Vendo quais programas estão abertos",
-  pc_list_windows: (i) => `Vendo as janelas de ${i.app}`,
-  pc_get_app_state: (i) =>
-    i.include_screenshot === true ? `Olhando a tela de ${i.app}` : `Lendo ${i.app}`,
-  pc_click: (i) => `Clicando em ${i.app}`,
-  pc_perform_secondary_action: (i) => `Acionando um item em ${i.app}`,
-  pc_scroll: (i) => `Rolando ${i.app}`,
-  pc_drag: (i) => `Arrastando em ${i.app}`,
-  pc_type_text: (i) => `Digitando em ${i.app}: ${clip(i.text, 40)}`,
-  pc_set_value: (i) => `Preenchendo um campo em ${i.app}`,
-  pc_press_key: (i) => `Tecla ${i.key} em ${i.app}`,
+  pc_do: (i) => describeSteps(i, `Trabalhando em ${i.app ?? "um programa"}`),
+  pc_read: (i) => (i.app ? `Lendo ${i.app}` : "Vendo quais programas estão abertos"),
+  pc_look: (i) => `Olhando a tela de ${i.app}`,
+  pc_point: (i) => (i.action === "drag" ? `Arrastando em ${i.app}` : `Clicando em ${i.app}`),
+  chrome_do: (i) => describeSteps(i, "Trabalhando na página"),
   chrome_tabs: () => "Vendo as abas do navegador",
-  chrome_open: (i) => `Abrindo ${host(i.url)}`,
-  chrome_navigate: (i) =>
-    ({ back: "Voltando a página", forward: "Avançando a página", reload: "Recarregando a página" })[
-      i.action
-    ] ?? `Indo para ${host(i.url)}`,
   chrome_activate: () => "Trocando de aba",
   chrome_close: () => "Fechando abas",
   chrome_read: () => "Lendo a página",
-  chrome_click: () => "Clicando na página",
-  chrome_type: (i) => `Escrevendo na página: ${clip(i.text, 40)}`,
-  chrome_select: (i) => `Escolhendo ${clip(i.option, 40)}`,
-  chrome_scroll: () => "Rolando a página",
-  chrome_key: (i) => `Tecla ${i.key} na página`,
   chrome_screenshot: () => "Olhando a página",
   shell: (i) => `Terminal: ${clip(i.description || i.command)}`,
   read: (i) => `Lendo ${fileName(i.path ?? i.filePath)}`,
@@ -92,7 +100,7 @@ export function describePermission({ action, resources }, input) {
   return { question, detail: resources.join("\n") };
 }
 
-const HANDS_ON = /^(pc_(?!list_)|chrome_(?!tabs))/;
+const HANDS_ON = /^(pc_(?!read)|chrome_(?!tabs|read))/;
 
 /** True when the tool works on a window the panel could be covering. */
 export function needsScreen(name, input) {

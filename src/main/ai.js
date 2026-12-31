@@ -109,12 +109,20 @@ export function pickModel(provider, options, saved) {
   return (candidates.find((model) => provider.prefer?.test(model.id)) ?? candidates[0])?.id ?? "";
 }
 
+const EFFORTS = { fast: ["low", "minimal", "none"], deep: ["high"], default: [] };
+
+/** Reasoning level to ask for, among the ones the model has, or undefined to leave it alone. */
+export const pickEffort = (choice, efforts = []) => EFFORTS[choice]?.find((effort) => efforts.includes(effort));
+
 const HANDS = ["shell", "edit", "pc_*", "chrome_*"];
-const LOOKING = ["pc_list_*", "pc_get_app_state", "chrome_tabs", "chrome_read", "chrome_screenshot", "chrome_scroll"];
+const LOOKING = ["pc_read", "pc_look", "chrome_tabs", "chrome_read", "chrome_screenshot"];
+// Made for programmers. Every tool the model has to consider makes it slower.
+const UNUSED = ["subagent", "skill", "glob", "grep"];
 
 export function openCodeConfig({ settings, node, resources, agentDir, pairingFile }) {
   const provider = findProvider(AI_PROVIDERS, settings.get("ai.provider"));
   const rules = (actions, effect) => actions.map((action) => ({ action, resource: "*", effect }));
+  const vendor = (name) => path.join(resources, "vendor", name);
   const script = (name, ...args) => [node, path.join(resources, "mcp", name), ...args];
   const local = (command, environment) => ({
     type: "local",
@@ -129,7 +137,10 @@ export function openCodeConfig({ settings, node, resources, agentDir, pairingFil
     shell: path.join(process.env.SystemRoot ?? "C:\\Windows", "System32\\WindowsPowerShell\\v1.0\\powershell.exe"),
     default_agent: "midnight",
     instructions: [path.join(agentDir, "memory", "*.md"), path.join(agentDir, "instructions.md")],
-    permissions: settings.get("ai.autonomy") === "ask" ? [...rules(HANDS, "ask"), ...rules(LOOKING, "allow")] : [],
+    permissions: [
+      ...rules(UNUSED, "deny"),
+      ...(settings.get("ai.autonomy") === "ask" ? [...rules(HANDS, "ask"), ...rules(LOOKING, "allow")] : []),
+    ],
     providers: {
       [provider.id]: {
         name: provider.name,
@@ -146,7 +157,7 @@ export function openCodeConfig({ settings, node, resources, agentDir, pairingFil
     },
     mcp: {
       servers: {
-        pc: local(script("pc-server.mjs", path.join(resources, "vendor", "open-computer-use.exe"), "mcp"), {
+        pc: local(script("pc-server.mjs", vendor("midnight-hands.exe"), vendor("open-computer-use.exe")), {
           OPEN_COMPUTER_USE_WINDOWS_ALLOW_APP_LAUNCH: "1",
           OPEN_COMPUTER_USE_ALLOW_GLOBAL_POINTER_FALLBACKS: "1",
         }),

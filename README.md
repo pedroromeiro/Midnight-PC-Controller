@@ -26,6 +26,8 @@ Para remover, use **Configurações do Windows > Aplicativos > Aplicativos insta
 | Mudar o tamanho do painel | Arraste uma borda ou um canto |
 | Maximizar ou restaurar | Botão no topo ou dois cliques na barra |
 
+Pedidos comuns não passam pela IA e acontecem na hora: ver as horas, mudar o volume, pausar ou trocar a música, abrir programas, pastas e sites, pesquisar no Google ou no YouTube e tocar algo no Spotify. O que ele não reconhecer por inteiro segue para a IA. Para desligar, use **Inteligência > Atalhos sem IA**. No mesmo lugar, **Raciocínio** define quanto o modelo pensa antes de agir.
+
 Os atalhos, a palavra e quase todo o resto mudam na engrenagem do painel. Em **Geral** você exporta e importa as configurações.
 
 Lembretes só disparam com o programa aberto. Ele continua na bandeja quando você oculta o painel.
@@ -48,7 +50,7 @@ Precisa do Node.js 22 ou mais novo, no Windows.
 
 ```powershell
 npm install
-npm run vendor   # baixa os programas que vão dentro do instalador
+npm run vendor   # baixa e compila os programas que vão dentro do instalador
 npm start
 npm test
 npm run dist     # gera o instalador em dist/
@@ -64,7 +66,9 @@ O arquivo do `export-settings` é só seu. Não coloque em repositórios nem man
 | `src/main` | Janela, configurações, voz e ligação com o motor de IA |
 | `src/renderer` | Interface |
 | `agent` | Instruções do assistente |
-| `extension`, `mcp` | Extensão do Chrome e as ferramentas que a usam |
+| `mcp` | Ferramentas que a IA usa no Windows e nos navegadores |
+| `native` | Programa em C# que lê e controla as janelas, compilado com o compilador do próprio Windows |
+| `extension` | Extensão dos navegadores |
 | `models` | Detectores de palavra de ativação e de fala |
 
 Os créditos e as licenças do que vai embutido estão em [THIRD_PARTY.md](THIRD_PARTY.md) e na pasta `licenses`.

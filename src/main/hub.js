@@ -8,9 +8,12 @@ import { WebSocketServer } from "ws";
 import { family } from "./browsers.js";
 
 const HELLO_TIMEOUT_MS = 3000;
-const COMMAND_TIMEOUT_MS = 45000;
+// Longer than the slowest page the extension waits for.
+const COMMAND_TIMEOUT_MS = 20000;
 // A task stays in the browser where it started, even if the person clicks on another.
 const TASK_MS = 120000;
+// How long a browser takes to open and the extension to find the app.
+const BROWSER_MS = 9000;
 
 const digest = (value) => createHash("sha256").update(String(value)).digest();
 
@@ -20,9 +23,13 @@ export class Hub extends EventEmitter {
   #pending = new Map();
   #nextId = 1;
 
-  /** Emits "browsers" (names) when a browser connects or leaves. */
-  constructor({ port, token, extensionId, extensionVersion }) {
+  /**
+   * Emits "browsers" (names) when a browser connects or leaves. `openBrowser(url)`
+   * opens a page when none is connected, and returns whether it is worth waiting.
+   */
+  constructor({ port, token, extensionId, extensionVersion, openBrowser = null }) {
     super();
+    this.openBrowser = openBrowser;
     this.extensionVersion = extensionVersion;
     this.port = port;
     this.token = digest(token);
@@ -110,13 +117,30 @@ export class Hub extends EventEmitter {
     });
   }
 
+  #connection() {
+    if (this.#extensions.size) return true;
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => done(false), BROWSER_MS);
+      const listener = (names) => names.length && done(true);
+      const done = (connected) => {
+        clearTimeout(timer);
+        this.off("browsers", listener);
+        resolve(connected);
+      };
+      this.on("browsers", listener);
+    });
+  }
+
   async send(command, { browser, ...args }) {
     const connected = [...this.#extensions.values()].sort((a, b) => rank(b) - rank(a));
     if (!connected.length) {
+      const opening = command === "open" && !browser && this.openBrowser !== null;
+      if (opening && (await this.openBrowser(args.url)) && (await this.#connection())) return { ok: true, value: "Aberto." };
       return {
         ok: false,
-        error:
-          "A extensão Midnight APX não está conectada. Verifique se o navegador está aberto e se a extensão está ativada em chrome://extensions.",
+        error: `A extensão Midnight APX não está conectada: o navegador está fechado ou sem ela. ${
+          opening ? "Abri a página no navegador padrão. Continue" : "Trabalhe"
+        } com pc_do e pc_read, que também veem páginas, e no fim avise o usuário para instalar a extensão em Navegadores, no painel.`,
       };
     }
     const wanted = browser ? connected.filter((extension) => family(extension.browser) === family(browser)) : connected;
@@ -145,7 +169,7 @@ export class Hub extends EventEmitter {
     return new Promise((resolve) => {
       const id = this.#nextId++;
       const timer = setTimeout(
-        () => this.#settle(id, { ok: false, error: `O navegador não respondeu a "${command}" a tempo.` }),
+        () => this.#settle(id, { ok: false, frozen: true, error: `O navegador não respondeu a "${command}" a tempo. Ele pode estar travado ou com um aviso aberto.` }),
         COMMAND_TIMEOUT_MS,
       );
       this.#pending.set(id, { resolve, timer, extension });
@@ -153,12 +177,12 @@ export class Hub extends EventEmitter {
     });
   }
 
-  #settle(id, { ok, value, error }) {
+  #settle(id, { ok, value, error, frozen }) {
     const entry = this.#pending.get(id);
     if (!entry) return;
     this.#pending.delete(id);
     clearTimeout(entry.timer);
-    entry.resolve({ ok, value, error });
+    entry.resolve({ ok, value, error, ...(frozen ? { frozen } : {}) });
   }
 
   cancelAll(reason) {

@@ -1,4 +1,5 @@
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { cpSync, mkdirSync, readFileSync } from "node:fs";
 import fs from "node:fs/promises";
 import {
@@ -19,7 +20,7 @@ import {
   shell,
 } from "electron";
 import electronUpdater from "electron-updater";
-import { AI_PROVIDERS, checkAI, findProvider, missingForAI, pickModel } from "./ai.js";
+import { AI_PROVIDERS, checkAI, findProvider, missingForAI, pickEffort, pickModel } from "./ai.js";
 import { Assistant } from "./assistant.js";
 import { Backend } from "./backend.js";
 import { family, findBrowsers, openGuide, writeGuide } from "./browsers.js";
@@ -28,6 +29,7 @@ import { Hub } from "./hub.js";
 import { OpenCodeClient } from "./opencode.js";
 import { ORB_WINDOW, cornerBox, orbBox, placeOrb } from "./orb-place.js";
 import { PANEL, centerPanel, fitPanel, resizePanel, restoreUnder } from "./panel-place.js";
+import { QuickActions } from "./quick.js";
 import { Settings } from "./settings.js";
 import { createStore } from "./store.js";
 import { startTelemetry } from "./telemetry.js";
@@ -201,6 +203,10 @@ async function start() {
     token: loadPairing(HUB_PORT, pairingFile),
     extensionId: EXTENSION_ID,
     extensionVersion: JSON.parse(readFileSync(path.join(extensionDir, "manifest.json"), "utf8")).version,
+    async openBrowser(url) {
+      await shell.openExternal(/^https?:\/\//i.test(url) ? url : `https://${url}`);
+      return Boolean(store.get("browsers")?.length);
+    },
   });
   const guideFile = path.join(dataDir, "instalar-extensao.html");
   writeGuide(guideFile, extensionDir);
@@ -214,6 +220,12 @@ async function start() {
     dataDir,
     node: process.execPath,
     pairingFile,
+    folders: {
+      "Área de Trabalho": app.getPath("desktop"),
+      Documentos: app.getPath("documents"),
+      Downloads: app.getPath("downloads"),
+      Imagens: app.getPath("pictures"),
+    },
   });
   const client = new OpenCodeClient({
     connect: () => backend.start(),
@@ -228,11 +240,24 @@ async function start() {
   );
   speech.on("stopped", () => ui({ type: "silence" }));
 
+  const { Hands } = await import(pathToFileURL(path.join(RESOURCES, "mcp", "hands.mjs")));
+  const hands = new Hands(path.join(RESOURCES, "vendor", "midnight-hands.exe"));
+  const quick = new QuickActions({
+    hands,
+    wakeWord: () => settings.get("wake.word"),
+    async browse(url) {
+      const { ok } = hub.browsers.length ? await hub.send("open", { url, read: false }) : { ok: false };
+      if (!ok) await shell.openExternal(url);
+    },
+  });
+  void quick.prepare();
+
   const speechDetector = () => createSpeechDetector({ modelsDir });
   const assistant = new Assistant({
     client,
     speech,
     store,
+    quick,
     cancelBrowser: () => hub.cancelAll("Interrompido pelo usuário."),
     startTurn: ({ preroll }) => createTurn(settings, { preroll, createSpeechDetector: speechDetector }),
   });
@@ -301,7 +326,8 @@ async function start() {
 
   function useModel(id) {
     const providerID = settings.get("ai.provider");
-    return assistant.setModel(id ? { providerID, id } : null).catch((err) => report(err.message));
+    const variant = pickEffort(settings.get("ai.effort"), models.options.find((model) => model.id === id)?.efforts);
+    return assistant.setModel(id ? { providerID, id, ...(variant ? { variant } : {}) } : null).catch((err) => report(err.message));
   }
 
   async function listModels(allowed = null) {
@@ -310,6 +336,7 @@ async function start() {
     const usable = allowed && all.filter(({ id }) => [...allowed].some((name) => name.startsWith(id)));
     const options = usable?.length ? usable : all;
     const current = pickModel(provider, options, settings.get(`ai.${provider.id}.model`));
+    models = { ...models, options };
     await useModel(current);
     const problem = options.length ? null : `${provider.name} não informou nenhum modelo que use ferramentas.`;
     return publishModels({ options, current, problem });
@@ -374,6 +401,8 @@ async function start() {
     assistant.confirmWake = settings.get("wake.confirm");
     assistant.followUp = settings.get("listen.followUp");
     assistant.fillers = settings.get("tts.fillers");
+    // With "ask first", nothing can happen without a question.
+    assistant.quickEnabled = settings.get("ai.quick") && settings.get("ai.autonomy") === "full";
     speech.muted = !settings.get("tts.enabled");
     updater.installOnQuit = settings.get("update.auto");
     applyOnTop();
@@ -395,6 +424,7 @@ async function start() {
     }
     if (["user.name", "ai.autonomy", "ai.instructions"].includes(name)) backend.writeConfig();
     if (name === `ai.${provider}.model`) void useModel(value).then(() => publishModels({ ...models, current: value }));
+    if (name === "ai.effort") void useModel(models.current);
     if (["ai.provider", `key.${provider}`, `ai.${provider}.baseURL`].includes(name)) void connectAI();
     applySimple();
     ui({ type: "settings", values: settings.values(), keys: settings.savedKeys() });
@@ -637,6 +667,7 @@ async function start() {
     updater.close();
     client.close();
     hub.close();
+    hands.close();
     void backend.stop();
   });
 

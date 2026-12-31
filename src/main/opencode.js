@@ -137,6 +137,7 @@ export class OpenCodeClient extends EventEmitter {
             id: model.id,
             name: model.name ?? model.id,
             vision: model.capabilities.input.includes("image"),
+            efforts: (model.variants ?? []).map(({ id }) => id),
           }));
       }
       await new Promise((resolve) => setTimeout(resolve, 400));
@@ -152,6 +153,19 @@ export class OpenCodeClient extends EventEmitter {
     return this.request("POST", `/api/session/${id}/prompt`, { text });
   }
 
+  /** Tells the model what happened without it, and does not ask for an answer. */
+  note(id, { asked = "", did = "", said = "" }) {
+    const parts = [
+      asked && `O usuário pediu: "${asked}". O aplicativo já fez, sem você: ${did}.`,
+      said && `Dito ao usuário: "${said}"`,
+    ];
+    return this.request("POST", `/api/session/${id}/synthetic`, {
+      text: `[registro automático do aplicativo, não responda] ${parts.filter(Boolean).join(" ")}`,
+      metadata: { asked, said },
+      resume: false,
+    });
+  }
+
   interrupt(id) {
     return this.request("POST", `/api/session/${id}/interrupt`);
   }
@@ -164,9 +178,18 @@ export class OpenCodeClient extends EventEmitter {
 
   async history(id, limit = 40) {
     const { data } = await this.request("GET", `/api/session/${id}/message?order=desc&limit=${limit}`);
-    return data
-      .reverse()
-      .map((message) => ({ id: message.id, role: message.type, text: messageText(message) }))
+    // Notes only join the conversation together with the next request.
+    const { data: waiting } = await this.request("GET", `/api/session/${id}/inbox`);
+    const notes = waiting.filter((item) => item.type === "synthetic").map((item) => ({ ...item.payload, id: item.id, type: "synthetic" }));
+    return [...data.reverse(), ...notes]
+      .flatMap((message) =>
+        message.type === "synthetic"
+          ? [
+              { id: `${message.id}-user`, role: "user", text: message.metadata?.asked },
+              { id: message.id, role: "assistant", text: message.metadata?.said },
+            ]
+          : { id: message.id, role: message.type, text: messageText(message) },
+      )
       .filter((message) => ["user", "assistant"].includes(message.role) && message.text && message.text !== REDO);
   }
 }

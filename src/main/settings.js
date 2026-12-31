@@ -23,6 +23,8 @@ const FIELDS = {
   "stt.language": ["pt-BR", text(20)],
   "ai.provider": ["apx", text(40)],
   "ai.autonomy": ["full", oneOf("full", "ask")],
+  "ai.effort": ["fast", oneOf("fast", "default", "deep")],
+  "ai.quick": [true, bool],
   "ai.instructions": ["", text(4000)],
   "tts.enabled": [true, bool],
   "tts.provider": ["windows", text(40)],

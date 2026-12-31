@@ -10,6 +10,11 @@ const ACKS = ["Certo.", "Um instante.", "Já vejo isso.", "Deixa comigo."];
 // 1.6 s, enough to include the whole wake word.
 const PREROLL_CHUNKS = 20;
 const MAX_REDOS = 2;
+const SEQUENCES = new Set(["pc_do", "chrome_do"]);
+// Someone who asks for information needs the model to read the result, even if
+// it thought that a ready sentence would do.
+const WANTS_ANSWER =
+  /\?\s*$|(?<!\p{L})(?:me\s+(?:di[zg]|fal|cont|expli|inform|avis|respond|resum|l[eê])\p{L}*|qua(?:l|is)|quant[oa]s?|quem|quando|onde|o que|l[eê]|leia|ler|resum\p{L}*|verifi\p{L}*|confer\p{L}*|confir\p{L}*|descobr\p{L}*|v[eê] se|veja)(?!\p{L})/iu;
 
 export class Assistant extends EventEmitter {
   #turn = null;
@@ -26,10 +31,14 @@ export class Assistant extends EventEmitter {
   #texts = new Map();
   #leaked = new Set();
   #redos = 0;
+  #quickRun = null;
+  #shown = null;
+  #asked = "";
 
-  constructor({ client, speech, startTurn, cancelBrowser, store }) {
+  constructor({ client, speech, startTurn, cancelBrowser, store, quick = null }) {
     super();
-    Object.assign(this, { client, speech, startTurn, cancelBrowser, store });
+    Object.assign(this, { client, speech, startTurn, cancelBrowser, store, quick });
+    this.quickEnabled = true;
     this.sessionID = null;
     this.wakeWord = null;
     this.wakeEnabled = true;
@@ -111,13 +120,65 @@ export class Assistant extends EventEmitter {
     this.speech.stop();
     this.#spokenTurn = spoken;
     this.#lastText = "";
+    this.#asked = message;
     this.#redos = 0;
+    if (await this.#doQuickly(message)) return;
     try {
       await this.client.prompt(await this.#session(), message);
       this.#scheduleAck();
     } catch (err) {
       this.emit("ui", { type: "problem", message: err.message });
     }
+  }
+
+  // Everyday requests run right away, without the AI. When it is not one of them,
+  // or it did not work, the AI gets the original words.
+  async #doQuickly(message) {
+    const request = this.quickEnabled ? this.quick?.understand(message) : null;
+    if (!request) return false;
+    const run = (this.#quickRun = {});
+    const started = Date.now();
+    const id = `quick-${started}`;
+    this.emit("ui", { type: "message", id: `${id}-user`, role: "user", text: message });
+    this.emit("ui", { type: "action", id, label: request.label, status: "running" });
+    if (request.screen) this.emit("needs-screen");
+    this.#refresh();
+    const said = await this.quick.run(request).catch(() => null);
+    this.emit("ui", { type: "action", id, status: said === null ? "failed" : "done", ms: Date.now() - started });
+    if (this.#quickRun !== run) return true; // Stopped by the person.
+    this.#quickRun = null;
+    if (said === null) {
+      this.#shown = message;
+      this.#refresh();
+      return false;
+    }
+    if (said) this.#answer(id, said);
+    else this.emit("ui", { type: "caption", text: request.label });
+    this.emit("ui", { type: "settled" });
+    this.#refresh();
+    void this.#remember({ asked: message, did: request.label, said });
+    return true;
+  }
+
+  #answer(id, text) {
+    this.#lastText = text;
+    this.speech.say(text);
+    this.emit("ui", { type: "message", id, role: "assistant", text });
+  }
+
+  // The AI did not see it happen, and the next request may be about it.
+  async #remember(entry) {
+    try {
+      await this.client.note(await this.#session(), entry);
+    } catch {}
+  }
+
+  // The model already left the final sentence ready, so going back to it only
+  // to hear "done" would be a waste of seconds.
+  async #finishEarly(sessionID, id, say) {
+    this.#answer(`${id}-say`, say);
+    await this.client.interrupt(sessionID).catch(() => {});
+    await this.client.note(sessionID, { said: say }).catch(() => {});
   }
 
   microphone(chunk) {
@@ -205,6 +266,9 @@ export class Assistant extends EventEmitter {
     this.#turn?.cancel();
     this.speech.stop();
     this.cancelBrowser();
+    this.#quickRun = null;
+    this.quick?.cancel();
+    this.#refresh();
     const sessions = new Set([...this.#running, this.sessionID].filter(Boolean));
     const results = await Promise.allSettled([...sessions].map((id) => this.client.interrupt(id)));
     if (results.some((result) => result.status === "rejected")) {
@@ -253,7 +317,9 @@ export class Assistant extends EventEmitter {
         if (!this.speech.active) this.#maybeFollowUp();
         break;
       case "session.inbox.enqueued":
-        if (data.item?.type === "user" && data.item.payload.text !== REDO) {
+        // A shortcut that did not work already put this one on the screen.
+        if (data.item?.type === "user" && data.item.payload.text === this.#shown) this.#shown = null;
+        else if (data.item?.type === "user" && data.item.payload.text !== REDO) {
           this.emit("ui", { type: "message", id: data.inboxID, role: "user", text: data.item.payload.text });
         }
         break;
@@ -305,6 +371,8 @@ export class Assistant extends EventEmitter {
           ms: tool ? Date.now() - tool.started : null,
           error: data.error?.message,
         });
+        const say = SEQUENCES.has(tool?.name) && type.endsWith("success") && String(tool.input?.say ?? "").trim();
+        if (say && !this.#tools.size && !WANTS_ANSWER.test(this.#asked)) void this.#finishEarly(sessionID, data.id, say);
         break;
       }
       case "permission.asked":
@@ -341,9 +409,9 @@ export class Assistant extends EventEmitter {
     if (this.#turn) state = "listening";
     else if (!this.client.online) state = "offline";
     else if (this.speech.active) state = "speaking";
-    else if (this.#tools.size) state = "acting";
+    else if (this.#tools.size || this.#quickRun) state = "acting";
     else if (this.#running.size) state = "thinking";
-    const busy = this.#running.size > 0;
+    const busy = this.#running.size > 0 || this.#quickRun !== null;
     if (state === this.#state && busy === this.busy) return;
     this.#state = state;
     this.busy = busy;

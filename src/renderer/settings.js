@@ -326,6 +326,21 @@ export class Preferences {
         ],
         "No primeiro modo, ele clica, digita e executa comandos sem confirmar nada.",
       ),
+      this.#choice(
+        "ai.effort",
+        "Raciocínio",
+        [
+          ["fast", "Rápido"],
+          ["default", "Padrão do modelo"],
+          ["deep", "Profundo"],
+        ],
+        "Quanto ele pensa antes de cada ação. O rápido basta para o dia a dia. Nem todo modelo permite mudar.",
+      ),
+      this.#toggle(
+        "ai.quick",
+        "Atalhos sem IA",
+        "Hora, volume, música, abrir programas e sites são feitos na hora. O que ele não reconhecer vai para a IA. Só vale com a autonomia total.",
+      ),
       row("Instruções", instructions, "Como você quer que ele se comporte."),
     ];
   }

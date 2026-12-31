@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { AI_PROVIDERS, checkAI, missingForAI, openCodeConfig, pickModel } from "../src/main/ai.js";
+import { AI_PROVIDERS, checkAI, missingForAI, openCodeConfig, pickEffort, pickModel } from "../src/main/ai.js";
 import { ORB_WINDOW, cornerBox, orbBox, placeOrb } from "../src/main/orb-place.js";
 import { personalInstructions } from "../src/main/backend.js";
 import { PANEL_MIN, centerPanel, fitPanel, resizePanel, restoreUnder } from "../src/main/panel-place.js";
@@ -101,12 +101,19 @@ test("mantém o modelo salvo, ou começa por um rápido que veja a tela", () => 
   assert.equal(pickModel(apx, [], ""), "");
 });
 
+test("pede só o nível de raciocínio que o modelo tem", () => {
+  assert.equal(pickEffort("fast", ["low", "high", "max"]), "low");
+  assert.equal(pickEffort("fast", ["none", "high"]), "none");
+  assert.equal(pickEffort("deep", ["low", "medium", "high"]), "high");
+  assert.equal(pickEffort("default", ["low"]), undefined);
+});
+
 test("a chave não é escrita na configuração do OpenCode", () => {
   const { settings } = create();
   settings.setKey("apx", "segredo");
   const make = () => openCodeConfig({ settings, node: "node", resources: "r", agentDir: "a", pairingFile: "p" });
   assert.ok(!JSON.stringify(make()).includes("segredo"));
-  assert.deepEqual(make().permissions, []);
+  assert.ok(make().permissions.every((rule) => rule.effect === "deny" && !/^(shell|edit|pc_|chrome_)/.test(rule.action)));
   settings.set("ai.autonomy", "ask");
   assert.ok(make().permissions.some((rule) => rule.action === "shell" && rule.effect === "ask"));
 });
@@ -154,6 +161,7 @@ test("o nome escolhido entra nas instruções do assistente", () => {
   assert.match(personalInstructions(settings), /Chame o usuário de "Zé da Silva"/);
   settings.set("ai.instructions", "Seja direto.");
   assert.match(personalInstructions(settings), /Zé da Silva[^]*Seja direto\./);
+  assert.match(personalInstructions(settings, { Documentos: "D:\\Docs" }), /- Documentos: D:\\Docs/);
   assert.equal(settings.export({ withKeys: false }).values["user.name"], "Zé da Silva");
   assert.throws(() => settings.set("user.name", "a\nb"));
 });

@@ -14,7 +14,7 @@ const MEMORY = {
   "notas.md": "# Notas\n",
 };
 
-export function personalInstructions(settings) {
+export function personalInstructions(settings, folders = {}) {
   const name = settings.get("user.name").trim();
   const extra = settings.get("ai.instructions").trim();
   const parts = [];
@@ -23,6 +23,9 @@ export function personalInstructions(settings) {
       `# Como chamar o usuário\n\nChame o usuário de "${name}", mesmo que o perfil traga outro nome. Use com naturalidade, de vez em quando, e não em toda frase.`,
     );
   }
+  // Knowing them saves the model a trip to the terminal just to ask.
+  const places = Object.entries(folders).map(([label, folder]) => `- ${label}: ${folder}`);
+  if (places.length) parts.push(`# Pastas do usuário\n\n${places.join("\n")}`);
   if (extra) parts.push(`# Preferências do usuário para o seu comportamento\n\n${extra}`);
   return parts.length ? `${parts.join("\n\n")}\n` : "";
 }
@@ -31,8 +34,8 @@ export class Backend {
   #child = null;
   #starting = null;
 
-  constructor({ settings, resources, dataDir, node, pairingFile }) {
-    Object.assign(this, { settings, resources, dataDir, node, pairingFile });
+  constructor({ settings, resources, dataDir, node, pairingFile, folders }) {
+    Object.assign(this, { settings, resources, dataDir, node, pairingFile, folders });
     this.agentDir = path.join(dataDir, "agent");
     this.folder = path.join(dataDir, "engine");
     this.configDir = path.join(this.folder, "config");
@@ -46,7 +49,7 @@ export class Backend {
       const file = path.join(agentDir, "memory", name);
       if (!fs.existsSync(file)) fs.writeFileSync(file, content);
     }
-    fs.writeFileSync(path.join(agentDir, "instructions.md"), personalInstructions(settings));
+    fs.writeFileSync(path.join(agentDir, "instructions.md"), personalInstructions(settings, this.folders));
     const copy = (from, to) => {
       const target = path.join(this.configDir, to);
       fs.mkdirSync(path.dirname(target), { recursive: true });

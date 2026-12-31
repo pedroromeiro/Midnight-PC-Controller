@@ -1,0 +1,285 @@
+// Everyday requests that need no AI: they run right away. Only a sentence that
+// is recognized from beginning to end counts. Anything else, or anything that
+// fails here, goes to the AI with the original words.
+
+const SITES = {
+  youtube: "https://www.youtube.com",
+  google: "https://www.google.com",
+  gmail: "https://mail.google.com",
+  "e-mail": "https://mail.google.com",
+  email: "https://mail.google.com",
+  outlook: "https://outlook.live.com",
+  whatsapp: "https://web.whatsapp.com",
+  "whatsapp web": "https://web.whatsapp.com",
+  instagram: "https://www.instagram.com",
+  facebook: "https://www.facebook.com",
+  twitter: "https://x.com",
+  x: "https://x.com",
+  tiktok: "https://www.tiktok.com",
+  linkedin: "https://www.linkedin.com",
+  reddit: "https://www.reddit.com",
+  twitch: "https://www.twitch.tv",
+  netflix: "https://www.netflix.com",
+  "prime video": "https://www.primevideo.com",
+  spotify: "https://open.spotify.com",
+  github: "https://github.com",
+  chatgpt: "https://chatgpt.com",
+  gemini: "https://gemini.google.com",
+  claude: "https://claude.ai",
+  wikipedia: "https://pt.wikipedia.org",
+  amazon: "https://www.amazon.com.br",
+  "mercado livre": "https://www.mercadolivre.com.br",
+  shopee: "https://shopee.com.br",
+  g1: "https://g1.globo.com",
+  globo: "https://www.globo.com",
+  "google maps": "https://maps.google.com",
+  "google drive": "https://drive.google.com",
+  "google agenda": "https://calendar.google.com",
+  "google tradutor": "https://translate.google.com",
+};
+
+const SEARCH = {
+  youtube: "https://www.youtube.com/results?search_query=",
+  google: "https://www.google.com/search?q=",
+};
+
+const FOLDERS = {
+  downloads: "shell:Downloads",
+  documentos: "shell:Personal",
+  imagens: "shell:My Pictures",
+  fotos: "shell:My Pictures",
+  videos: "shell:My Video",
+  musicas: "shell:My Music",
+  "area de trabalho": "shell:Desktop",
+};
+
+// Names people say, and what they may be called in the Start menu.
+const PROGRAMS = {
+  calculadora: ["Calculadora", "Calculator"],
+  "bloco de notas": ["Bloco de Notas", "Notepad"],
+  configuracoes: ["Configurações", "Settings"],
+  "configuracoes do windows": ["Configurações", "Settings"],
+  "explorador de arquivos": ["Explorador de Arquivos", "File Explorer"],
+  "gerenciador de tarefas": ["Gerenciador de Tarefas", "Task Manager"],
+  "painel de controle": ["Painel de Controle", "Control Panel"],
+  chrome: ["Google Chrome"],
+  edge: ["Microsoft Edge"],
+  "vs code": ["Visual Studio Code"],
+  vscode: ["Visual Studio Code"],
+  "visual studio code": ["Visual Studio Code"],
+  camera: ["Câmera", "Camera"],
+};
+
+/** Lower case and without accents, letter by letter, so positions match the original. */
+const flat = (text) => [...text].map((letter) => letter.normalize("NFD")[0].toLowerCase()).join("");
+
+const POLITE_START =
+  /^(?:(?:ei|oi|ola|e ai|entao|agora|por favor|por gentileza|faz favor|voce (?:pode|poderia|consegue)|pode|poderia|consegue|da pra|eu quero que voce|quero que voce|preciso que voce)[\s,]+)+/;
+const POLITE_END = /(?:[\s,]+(?:por favor|por gentileza|faz favor|pra mim|para mim|pra gente|ai|agora|entao|obrigad[oa]|valeu|beleza))+$/;
+// A second order in the same sentence is a job for the AI.
+const COMPOUND =
+  /,|\b(?:e|depois|entao)\s+(?:depois|em seguida|me|tambem|ai|clica|clique|abr\w+|toca|toque|pesquis\w+|procur\w+|escrev\w+|digit\w+|cri[ae]\w*|faz|faca|calcul\w+|manda|mande|envi\w+|diz|diga|fala|fale|mostr\w+|le|leia|colo\w+|bot[ae]|poe|aument\w+|abaix\w+|fech\w+|paus\w+|resum\w+|entr[ae]|v[ea]|compr\w+)\b/;
+const QUESTION = /^(?:qual|quais|quanto|quantos|quantas|quem|quando|onde|como|por ?que|o que|se)\b/;
+
+const OPEN = /^(?:abre|abra|abrir|abri|inicia|inicie|entra|entre|acessa|acesse|vai|va)\s+(?:(?:ai|la)\s+)?(?:(?:o|a|os|as|no|na|em|ao|pro|para o|um|uma)\s+)?(?:(?:meu|minha)\s+)?(.+)$/;
+const SPOTIFY =
+  /^(?:toca|toque|tocar|coloca|coloque|poe|bota|bote|reproduz|reproduza)\s+(?:(?:ai|la)\s+)?(?:(?:a|o|uma|um)\s+)?(?:(?:musica|faixa|cancao|som)\s+)?(.+?)\s+(?:no|pelo|la no|ai no)\s+spotify(?:\s+(?:do|no|aqui no)\s+(?:windows|pc|computador))?$/;
+// Things that are not a song or an artist need someone to choose.
+const NOT_A_SONG = /\b(?:playlist|album|radio|podcast|episodio|curtidas|discografia|minhas?|meus?|qualquer|alguma?|aleatori\w+)\b/;
+const SEARCH_AFTER = /^(?:pesquisa|pesquise|pesquisar|procura|procure|busca|busque)\s+(?:(?:por|pelo|pela|sobre)\s+)?(.+?)\s+no\s+(youtube|google)$/;
+const SEARCH_BEFORE = /^(?:pesquisa|pesquise|pesquisar|procura|procure|busca|busque)\s+no\s+(youtube|google)\s+(?:(?:por|pelo|pela|sobre)\s+)?(.+)$/;
+const DOMAIN = /^(?:www\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|br|net|org|io|dev|app|tv|gov|edu|ai|me|info)(?:\/\S*)?$/;
+
+const VOLUME = "(?:o\\s+)?(?:volume|som)(?:\\s+(?:do|no)\\s+(?:pc|computador|windows))?";
+const LITTLE = "(?:\\s+(?:um\\s+)?(pouquinho|pouco|bastante|muito|mais))?";
+const RULES = [
+  [/^(?:me\s+(?:diz|diga|fala|fale|informa)\s+)?(?:que horas sao|que horas (?:tem|temos)|que hora e|qual (?:e )?a hora(?: atual)?|as horas)$/, () => ({ kind: "time" })],
+  [/^(?:me\s+(?:diz|diga|fala|fale)\s+)?(?:que dia (?:e|da semana e) hoje|hoje e que dia|qual (?:e )?a data(?: de hoje)?|que dia e)$/, () => ({ kind: "date" })],
+  [new RegExp(`^(?:aumenta|aumente|sobe|suba|levanta)${LITTLE}\\s+${VOLUME}${LITTLE}$`), (m) => ({ kind: "volume", change: amount(m) })],
+  [new RegExp(`^(?:abaixa|abaixe|baixa|baixe|diminui|diminua|reduz|reduza)${LITTLE}\\s+${VOLUME}${LITTLE}$`), (m) => ({ kind: "volume", change: -amount(m) })],
+  [
+    new RegExp(`^(?:coloca|coloque|poe|bota|bote|deixa|deixe|ajusta|ajuste|muda|mude|aumenta|aumente|abaixa|abaixe|diminui|diminua)\\s+${VOLUME}\\s+(?:em|no|na|para|pra|a)\\s+(\\d{1,3}|maximo|minimo|metade)(?:\\s*(?:%|por cento))?$`),
+    ([, level]) => ({ kind: "volume", set: Math.min(100, { maximo: 100, minimo: 5, metade: 50 }[level] ?? Number(level)) }),
+  ],
+  [/^(?:(?:muta|mute|silencia|silencie)(?:\s+o\s+(?:som|volume|pc|computador))?|(?:tira|tire|corta|corte|desliga|desligue)\s+o\s+som(?:\s+do\s+(?:pc|computador))?)$/, () => ({ kind: "volume", mute: true })],
+  [/^(?:(?:desmuta|desmute)(?:\s+o\s+(?:som|volume|pc|computador))?|(?:volta|volte|liga|ligue|devolve)\s+(?:com\s+)?o\s+som|tira\s+do\s+mudo)$/, () => ({ kind: "volume", mute: false })],
+  [/^volume\s+(?:em\s+|no\s+|a\s+)?(\d{1,3})(?:\s*(?:%|por cento))?$/, ([, level]) => ({ kind: "volume", set: Math.min(100, Number(level)) })],
+  [/^(?:pausa|pause)$/, () => ({ kind: "media", want: "pause" })],
+  [/^(?:pausa|pause|pausar|para|pare)\s+(?:a\s+|o\s+|essa\s+|esse\s+)?(?:musica|video|spotify|filme|podcast)$/, () => ({ kind: "media", want: "pause" })],
+  [/^(?:continua|continue|retoma|retome|despausa|despause|da play|volta|volte)\s+(?:n?[ao]\s+|com a\s+|com o\s+|a tocar a\s+|a tocar\s+)?(?:musica|video|spotify|filme|podcast)$/, () => ({ kind: "media", want: "play" })],
+  [/^(?:(?:pula|pule|passa|passe|avanca|troca|troque)\s+(?:para\s+|pra\s+)?(?:a\s+|de\s+|essa\s+)?(?:proxima\s+)?(?:musica|faixa)|proxima(?:\s+(?:musica|faixa))?|(?:toca|coloca)\s+a\s+proxima(?:\s+musica)?)$/, () => ({ kind: "media", want: "next" })],
+  [/^(?:(?:volta|volte|toca|coloca)\s+(?:para\s+|pra\s+)?(?:a\s+)?)?(?:musica|faixa)\s+anterior$/, () => ({ kind: "media", want: "previous" })],
+];
+
+const amount = (match) => ({ pouquinho: 5, pouco: 10, bastante: 30, muito: 30 })[match[1] ?? match[2]] ?? 10;
+
+/** What the sentence asks for, or null when the AI should take it. */
+export function understand(sentence, wakeWord = "") {
+  let text = sentence.trim().replace(/[.!?…]+$/, "").replace(/\s+/g, " ");
+  let plain = flat(text);
+  const cut = (start, end = plain.length) => {
+    text = text.slice(start, end);
+    plain = plain.slice(start, end);
+  };
+  const wake = flat(wakeWord).trim();
+  if (wake && plain.startsWith(wake) && !/[a-z0-9]/.test(plain[wake.length] ?? " ")) {
+    cut(plain.slice(wake.length).search(/[a-z0-9]/) + wake.length);
+  }
+  cut(plain.match(POLITE_START)?.[0].length ?? 0);
+  cut(0, plain.length - (plain.match(POLITE_END)?.[0].length ?? 0));
+  if (!plain || plain.length > 120) return null;
+  /** The words of a group as they were said, with accents. */
+  const original = (match, group) => {
+    const start = match[0].lastIndexOf(match[group]);
+    return text.slice(start, start + match[group].length).trim();
+  };
+
+  // "Easy On Me, da Adele" is one song, not two orders.
+  const song = plain.replace(/,/g, " ").match(SPOTIFY);
+  if (song && !COMPOUND.test(plain.replace(/,/g, " ")) && !NOT_A_SONG.test(song[1])) {
+    const start = plain.replace(/,/g, " ").indexOf(song[1]);
+    const query = text.slice(start, start + song[1].length).replace(/,/g, " ").replace(/^(?:d[aeo]s?)\s+/i, "").replace(/\s+/g, " ").trim();
+    return { kind: "spotify", query };
+  }
+  if (COMPOUND.test(plain)) return null;
+
+  for (const [pattern, build] of RULES) {
+    const match = plain.match(pattern);
+    if (match) return build(match);
+  }
+
+  const after = plain.match(SEARCH_AFTER);
+  const before = plain.match(SEARCH_BEFORE);
+  if (after || before) {
+    const query = after ? original(after, 1) : original(before, 2);
+    // A question wants an answer, not a page of results.
+    return QUESTION.test(flat(query)) ? null : { kind: "search", where: after ? after[2] : before[1], query };
+  }
+
+  const open = plain.match(OPEN);
+  if (!open) return null;
+  // "abre a calculadora do Windows"
+  const target = open[1].replace(/\s+(?:do|no)\s+(?:windows|pc|computador)$/, "");
+  const visit = /^(?:entr|acess|v)/.test(plain);
+  const site = target.replace(/^(?:site|pagina)\s+(?:d[aeo]\s+)?/, "");
+  const address = site.replace(/\s*\bponto\s+/g, ".");
+  if (DOMAIN.test(address)) return { kind: "site", name: address, url: `https://${address}` };
+  const folder = target.replace(/^pasta\s+(?:d[aeo]s?\s+)?/, "");
+  if (folder !== target && FOLDERS[folder]) return { kind: "folder", name: original(open, 1), path: FOLDERS[folder] };
+  const program = target.replace(/^(?:programa|aplicativo|app)\s+(?:d[aeo]\s+)?/, "");
+  return {
+    kind: "open",
+    name: original(open, 1).replace(/^(?:site|p[aá]gina|programa|aplicativo|app)\s+(?:d[aeo]\s+)?/i, ""),
+    programs: site === target ? (PROGRAMS[program] ?? [program]) : [],
+    url: SITES[site] ?? null,
+    siteFirst: visit || site !== target,
+  };
+}
+
+const speakTime = (date) => {
+  const [hours, minutes] = [date.getHours(), date.getMinutes()];
+  const hour = hours === 0 ? "meia-noite" : hours === 12 ? "meio-dia" : `${hours} ${hours === 1 ? "hora" : "horas"}`;
+  const verb = [0, 1, 12].includes(hours) ? "É" : "São";
+  return `${verb} ${hour}${minutes ? ` e ${minutes} ${minutes === 1 ? "minuto" : "minutos"}` : ""}.`;
+};
+
+const LABELS = {
+  time: () => "Vendo as horas",
+  date: () => "Vendo a data",
+  volume: ({ set, mute }) => (set !== undefined ? `Volume em ${set}%` : mute ? "Tirando o som" : mute === false ? "Voltando o som" : "Ajustando o volume"),
+  media: ({ want }) => ({ next: "Próxima música", previous: "Música anterior", play: "Continuando", pause: "Pausando" })[want],
+  spotify: ({ query }) => `Tocando no Spotify: ${query}`,
+  search: ({ where, query }) => `Pesquisando no ${where === "youtube" ? "YouTube" : "Google"}: ${query}`,
+  site: ({ name }) => `Abrindo ${name}`,
+  folder: ({ name }) => `Abrindo ${name}`,
+  open: ({ name }) => `Abrindo ${name}`,
+};
+
+const ON_SCREEN = new Set(["open", "site", "folder", "search", "spotify"]);
+
+export class QuickActions {
+  #programs = new Map();
+
+  /** `hands` controls Windows and `browse(url)` opens a page. */
+  constructor({ hands, browse, wakeWord = () => "", now = () => new Date() }) {
+    Object.assign(this, { hands, browse, wakeWord, now });
+  }
+
+  /** Reads the Start menu ahead of time: the first request should be fast too. */
+  async prepare() {
+    const names = await this.hands.ask("apps").catch(() => []);
+    this.#programs = new Map(names.map((name) => [flat(name), name]));
+  }
+
+  /** The request, when it is one that can be done here, or null. */
+  understand(sentence) {
+    let request = understand(sentence, this.wakeWord());
+    if (request?.kind === "spotify" && !this.#programs.has("spotify")) return null;
+    if (request?.kind === "open") {
+      const { programs, url, siteFirst } = request;
+      const program = programs.map((name) => this.#programs.get(flat(name))).find(Boolean);
+      if (url && (siteFirst || !program)) request = { kind: "site", name: request.name, url };
+      else if (program) request = { kind: "open", name: program };
+      else return null;
+    }
+    return request && { ...request, label: LABELS[request.kind](request), screen: ON_SCREEN.has(request.kind) };
+  }
+
+  /** Returns what to say, which may be nothing, or null if it did not work. */
+  async run(request) {
+    return this[`_${request.kind}`](request);
+  }
+
+  cancel() {
+    this.hands.cancel();
+  }
+
+  _time() {
+    return speakTime(this.now());
+  }
+
+  _date() {
+    const date = this.now().toLocaleDateString("pt-BR", { weekday: "long", day: "numeric", month: "long", year: "numeric" });
+    return `Hoje é ${date}.`;
+  }
+
+  async _volume({ change, set, mute: silence }) {
+    const { level, mute } = await this.hands.ask("volume", { change, set, mute: silence });
+    if (mute) return "";
+    return silence === false ? "O som voltou." : `Volume em ${level} por cento.`;
+  }
+
+  async _media({ want }) {
+    const answer = await this.hands.ask("media", { want });
+    if (answer === "none") return "Não há nada tocando.";
+    if (answer === "already") return want === "play" ? "Já está tocando." : "Já está pausado.";
+    return "";
+  }
+
+  async _spotify({ query }) {
+    const { complete, title } = await this.hands.ask("do", { steps: [{ spotify: query }] });
+    if (!complete) return null;
+    const [artist, ...song] = title.split(" - ");
+    return song.length ? `Tocando ${song.join(" - ")}, de ${artist}.` : "Está tocando.";
+  }
+
+  async _search({ where, query }) {
+    await this.browse(SEARCH[where] + encodeURIComponent(query));
+    return "Aqui estão os resultados.";
+  }
+
+  async _site({ url }) {
+    await this.browse(url);
+    return "Pronto.";
+  }
+
+  async _folder({ path }) {
+    const { complete } = await this.hands.ask("do", { steps: [{ open: path }] });
+    return complete ? "Pronto." : null;
+  }
+
+  async _open({ name }) {
+    const { complete } = await this.hands.ask("do", { steps: [{ open: name }] });
+    return complete ? "Pronto." : null;
+  }
+}

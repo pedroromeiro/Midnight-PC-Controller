@@ -152,9 +152,9 @@ async function pickTab(id) {
   return tab;
 }
 
-async function settle(tabId) {
+async function settle(tabId, timeout = LOAD_TIMEOUT_MS) {
   await new Promise((resolve) => setTimeout(resolve, 350));
-  const deadline = Date.now() + LOAD_TIMEOUT_MS;
+  const deadline = Date.now() + timeout;
   while (Date.now() < deadline) {
     const tab = await chrome.tabs.get(tabId);
     if (tab.status === "complete") return tab;
@@ -163,8 +163,10 @@ async function settle(tabId) {
   return chrome.tabs.get(tabId);
 }
 
-// Most actions are followed by a read, so they return the page right away.
-async function withPage(message, tabId) {
+// Most actions are followed by a read, so they return the page right away. In
+// the middle of a sequence nobody would see it, and `read: false` skips it.
+async function withPage(message, tabId, wanted = true) {
+  if (!wanted) return message;
   await settle(tabId);
   const page = await commands.read({ tab: tabId, max_text: 2500, max_elements: 60 }).catch((err) => explain(err.message));
   return `${message}\n\n${page}`;
@@ -237,23 +239,23 @@ const commands = {
     return tabs.map((tab) => `${tab.active ? "* " : "  "}${describeTab(tab)}`).join("\n") || "Nenhuma aba aberta.";
   },
 
-  async open({ url, background = false }) {
+  async open({ url, background = false, read }) {
     const target = webUrl(url);
     const windows = await chrome.windows.getAll({ windowTypes: ["normal"] });
     const tab = windows.length
       ? await chrome.tabs.create({ url: target, active: !background })
       : (await chrome.windows.create({ url: target })).tabs[0];
     if (!background) await chrome.windows.update(tab.windowId, { focused: true });
-    return withPage("Aberto.", tab.id);
+    return withPage("Aberto.", tab.id, read);
   },
 
-  async navigate({ action, url, tab: id }) {
+  async navigate({ action, url, tab: id, read }) {
     const tab = await pickTab(id);
     if (action === "goto") await chrome.tabs.update(tab.id, { url: webUrl(url ?? "") });
     else if (action === "back") await chrome.tabs.goBack(tab.id);
     else if (action === "forward") await chrome.tabs.goForward(tab.id);
     else await chrome.tabs.reload(tab.id);
-    return withPage("Pronto.", tab.id);
+    return withPage("Pronto.", tab.id, read);
   },
 
   async activate({ tab: id }) {
@@ -267,8 +269,9 @@ const commands = {
     return `${tabs.length} aba(s) fechada(s).`;
   },
 
-  async read({ tab: id, find, max_text = 6000, max_elements = 120 }) {
-    const tab = await pickTab(id);
+  async read({ tab: id, find, max_text = 6000, max_elements = 120, settle: patience = 0 }) {
+    let tab = await pickTab(id);
+    if (patience) tab = await settle(tab.id, patience);
     const frames = await chrome.scripting.executeScript({
       target: { tabId: tab.id, allFrames: true },
       func: () => innerWidth > 40 && innerHeight > 40,
@@ -302,7 +305,7 @@ const commands = {
     return parts.join("\n\n") || "A página está vazia.";
   },
 
-  async click({ real, ...args }) {
+  async click({ real, read, ...args }) {
     let tab;
     if (real) {
       const located = await inElement(args, "locate");
@@ -317,15 +320,15 @@ const commands = {
     } else {
       ({ tab } = await inElement(args, "click"));
     }
-    return withPage("Clique feito.", tab.id);
+    return withPage("Clique feito.", tab.id, read);
   },
 
-  async type({ text, append = false, submit = false, ...args }) {
+  async type({ text, append = false, submit = false, read, ...args }) {
     const { tab, result } = await inElement(args, "type", { text, append });
     const message = `Campo agora contém: "${result.value}".`;
     if (!submit) return message;
     await pressKey(tab.id, "Enter");
-    return withPage(`${message} Enter enviado.`, tab.id);
+    return withPage(`${message} Enter enviado.`, tab.id, read);
   },
 
   async select({ option, ...args }) {
@@ -338,10 +341,10 @@ const commands = {
     return `Rolagem: ${result.value}.`;
   },
 
-  async key({ key, tab: id }) {
+  async key({ key, tab: id, read }) {
     const tab = await pickTab(id);
     await pressKey(tab.id, key);
-    return withPage(`Tecla ${key} enviada.`, tab.id);
+    return withPage(`Tecla ${key} enviada.`, tab.id, read);
   },
 
   async screenshot({ tab: id }) {

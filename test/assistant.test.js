@@ -14,6 +14,7 @@ function setup() {
     owns: async (id) => id === "ses_lembrete",
     prompt: async (id, text) => calls.push(["prompt", id, text]),
     interrupt: async (id) => calls.push(["interrupt", id]),
+    note: async (id, entry) => calls.push(["note", entry]),
     setModel: async (model, id) => calls.push(["model", model, id]),
   });
   const speech = Object.assign(new EventEmitter(), {
@@ -108,7 +109,7 @@ test("acompanha pensamento, ação e resposta", async () => {
   assistant.on("needs-screen", () => screen++);
   await fire("session.execution.started");
   assert.equal(assistant.state, "thinking");
-  await fire("session.tool.input.started", { id: "t1", name: "pc_click" });
+  await fire("session.tool.input.started", { id: "t1", name: "pc_point" });
   await fire("session.tool.called", { id: "t1", input: { app: "Spotify" } });
   assert.equal(assistant.state, "acting");
   assert.equal(screen, 1);
@@ -230,13 +231,66 @@ test("interpreta eventos quebrados em pedaços", async () => {
 });
 
 test("descreve as ações", () => {
-  assert.equal(describeTool("chrome_open", { url: "https://www.youtube.com/x" }), "Abrindo youtube.com");
+  const steps = [{ open: "https://www.youtube.com/x" }, { click: "/watch" }, { wait: "Assistir" }];
+  assert.equal(describeTool("chrome_do", { steps }), "Abrindo youtube.com, Clicando em /watch");
+  assert.equal(describeTool("pc_do", { app: "Notepad", steps: [{ wait: 1 }] }), "Trabalhando em Notepad");
+  assert.equal(describeTool("pc_do", {}), "Trabalhando em um programa");
   assert.equal(describeTool("ferramenta_nova", {}), "ferramenta nova");
-  const code = `const s = await tools.pc_get_app_state({app:"Notepad"}); return await tools.pc_press_key({ app: 'Notepad', key: "ctrl+s" })`;
-  assert.equal(describeTool("execute", { code }), "Lendo Notepad, Tecla ctrl+s em Notepad");
-  assert.equal(needsScreen("execute", { code }), true);
+  const code = `return await tools.pc_read({app:"Notepad"})`;
+  assert.equal(describeTool("execute", { code }), "Lendo Notepad");
   assert.equal(describeTool("execute", { code: 'tools.automation.create({name:"x"})' }), "Cuidando dos lembretes");
   assert.equal(describeTool("execute", { code: "return 1" }), "Executando uma rotina");
-  assert.equal(needsScreen("pc_list_apps"), false);
-  assert.equal(needsScreen("chrome_click"), true);
+  assert.equal(needsScreen("pc_read"), false);
+  assert.equal(needsScreen("pc_do"), true);
+  assert.equal(needsScreen("chrome_do"), true);
+});
+
+test("fala a frase pronta e encerra sem voltar ao modelo", async () => {
+  const { assistant, calls, fire } = setup();
+  await assistant.send("abre a calculadora e soma");
+  await fire("session.execution.started");
+  await fire("session.tool.input.started", { id: "t1", name: "pc_do" });
+  await fire("session.tool.called", { id: "t1", input: { steps: [], say: "Deu noventa e seis." } });
+  await fire("session.tool.success", { id: "t1" });
+  assert.deepEqual(calls.slice(-3), [["say", "Deu noventa e seis."], ["interrupt", "ses_1"], ["note", { said: "Deu noventa e seis." }]]);
+
+  await fire("session.tool.input.started", { id: "t2", name: "pc_do" });
+  await fire("session.tool.called", { id: "t2", input: { steps: [], say: "Pronto." } });
+  await fire("session.tool.failed", { id: "t2" });
+  assert.ok(!calls.some(([, text]) => text === "Pronto."), "não diz que fez o que falhou");
+
+  await assistant.send("abre as configurações de som e me diz qual é a saída");
+  await fire("session.tool.input.started", { id: "t3", name: "pc_do" });
+  await fire("session.tool.called", { id: "t3", input: { steps: [], say: "Abri." } });
+  await fire("session.tool.success", { id: "t3" });
+  assert.ok(!calls.some(([, text]) => text === "Abri."), "quem fez uma pergunta espera a resposta");
+});
+
+test("o atalho resolve sem a IA, e o que falha vai para ela", async () => {
+  const { assistant, calls, ui, fire } = setup();
+  let said = "São 9 horas.";
+  assistant.quick = {
+    understand: (text) => (text === "que horas são" ? { kind: "time", label: "Vendo as horas" } : null),
+    run: async () => said,
+    cancel: () => {},
+  };
+  await assistant.send("que horas são");
+  await tick();
+  assert.ok(calls.some(([name, text]) => name === "say" && text === "São 9 horas."));
+  assert.ok(calls.some(([name, note]) => name === "note" && note.asked === "que horas são"));
+  assert.ok(!calls.some(([name]) => name === "prompt"));
+
+  said = null;
+  await assistant.send("que horas são");
+  assert.deepEqual(calls.at(-1), ["prompt", "ses_1", "que horas são"]);
+  const shown = () => ui.filter((m) => m.type === "message" && m.role === "user").length;
+  const before = shown();
+  const item = { type: "user", payload: { text: "que horas são" } };
+  await fire("session.inbox.enqueued", { inboxID: "i1", item });
+  assert.equal(shown(), before, "o pedido não aparece duas vezes");
+
+  assistant.quickEnabled = false;
+  await assistant.send("que horas são");
+  await fire("session.inbox.enqueued", { inboxID: "i2", item });
+  assert.equal(shown(), before + 1);
 });
