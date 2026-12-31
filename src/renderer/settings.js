@@ -208,6 +208,23 @@ export class Preferences {
     return el("p", { className: "status", role: "status" });
   }
 
+  #extensionNotice(...children) {
+    if (this.#data.installed) return [];
+    return [
+      el(
+        "div",
+        { className: "notice" },
+        el(
+          "p",
+          {},
+          el("b", {}, "Importante: instale a extensão em todos os navegadores que você usa. "),
+          "Sem ela, o Midnight controla os programas do Windows, mas não lê nem usa os sites direito.",
+        ),
+        ...children,
+      ),
+    ];
+  }
+
   // Provider, key and connection fields, the same for the three services.
   #service(kind, { status, onKey }) {
     const list = this.#data.catalog[kind];
@@ -277,6 +294,7 @@ export class Preferences {
       ...rows,
       row("Modelo", select),
       status,
+      ...this.#extensionNotice(el("button", { type: "button", onclick: () => this.#show("chrome") }, "Ver navegadores")),
       this.#choice(
         "ai.autonomy",
         "Autonomia",
@@ -555,7 +573,7 @@ export class Preferences {
             "li",
             {},
             el("span", {}, name),
-            el("small", {}, connected ? "conectado" : installed ? "instalada, navegador fechado ou extensão desligada" : ""),
+            el("small", {}, connected ? "conectado" : installed ? "navegador fechado ou extensão desligada" : ""),
             connected ? null : this.#button(installed ? "Reinstalar" : "Instalar", status, install(name), ""),
           ),
         ),
@@ -566,6 +584,7 @@ export class Preferences {
       return message;
     };
     return [
+      ...this.#extensionNotice(),
       el("p", {}, "Com a extensão, o Midnight lê e controla as páginas usando as contas em que você já entrou. Funciona no Chrome e nos navegadores baseados nele."),
       list,
       el("div", { className: "actions" }, all, status),
@@ -582,7 +601,8 @@ export class Preferences {
     ];
   }
 
-  browsersChanged() {
+  browsersChanged(installed) {
+    this.#data.installed = installed;
     if (this.isOpen && this.#tab === "chrome") this.#show("chrome");
   }
 }

@@ -9,7 +9,7 @@ Assistente pessoal por voz para Windows. Você diz a palavra de ativação, faz 
 2. Na primeira abertura, escolha o provedor de inteligência e cole a sua chave. A lista de modelos aparece sozinha.
 3. Em **Transcrição**, escolha o serviço que vai entender a sua voz e clique em **Testar**. Algumas chaves servem para os dois.
 4. Em **Voz**, escolha a voz das respostas. A do Windows é grátis e não precisa de chave.
-5. Em **Chrome**, siga os três passos para adicionar a extensão. O Chrome exige que isso seja feito à mão, uma vez.
+5. Em **Navegadores**, instale a extensão em todos os que você usa. **Não pule este passo**: sem ela, o Midnight não lê nem usa os sites direito. Os navegadores exigem que você mesmo confirme, uma vez em cada um.
 
 Para remover, use **Configurações do Windows > Aplicativos > Aplicativos instalados**. O desinstalador pergunta se você também quer apagar as chaves e as conversas. A extensão é removida em `chrome://extensions`.
 

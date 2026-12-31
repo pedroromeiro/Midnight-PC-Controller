@@ -138,7 +138,7 @@ function setBrowsers({ browsers, installed }) {
   $("link-chrome").dataset.online = online || installed;
   const names = [...new Set(browsers.map((name) => name.replace(/^(Google|Microsoft) /, "")))];
   text.textContent = online ? names.join(", ") : installed ? "conectando" : "sem extensão";
-  if (!online && installed) browsersTimer = setTimeout(() => (text.textContent = "fechado"), BROWSER_WAIT_MS);
+  if (!online && installed) browsersTimer = setTimeout(() => (text.textContent = "desconectado"), BROWSER_WAIT_MS);
   $("chrome-help").hidden = online || installed;
 }
 
@@ -151,7 +151,7 @@ const handlers = {
   mode: (m) => setMode(m),
   browsers: (m) => {
     setBrowsers(m);
-    preferences.browsersChanged();
+    preferences.browsersChanged(m.installed);
   },
   caption: (m) => setCaption(m.text, { hold: true }),
   problem: (m) => showProblem(m.message),
@@ -255,7 +255,7 @@ $("new").addEventListener("click", () => request("new-conversation"));
 $("shrink").addEventListener("click", () => request("mode", "orb"));
 $("hide").addEventListener("click", () => request("hide"));
 $("gear").addEventListener("click", () => preferences.open());
-$("chrome-help").addEventListener("click", () => preferences.open("chrome"));
+$("chrome-help").querySelector("button").addEventListener("click", () => preferences.open("chrome"));
 $("problem").addEventListener("click", () => ($("problem").hidden = true));
 $("compose").addEventListener("submit", (event) => {
   event.preventDefault();
