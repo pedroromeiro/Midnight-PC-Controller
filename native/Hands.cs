@@ -176,6 +176,37 @@ static class Args {
     return result.ToString().Trim();
   }
 
+  // Windows names its own programs in the language of the system, not the one spoken.
+  static readonly string[][] Same = {
+    new[] { "calculadora", "calculator" },
+    new[] { "bloco de notas", "notepad" },
+    new[] { "relogio", "clock" },
+    new[] { "camera", "camara" },
+    new[] { "configuracoes", "settings", "definicoes" },
+    new[] { "explorador de arquivos", "file explorer", "explorador de ficheiros" },
+    new[] { "ferramenta de captura", "snipping tool" },
+    new[] { "gerenciador de tarefas", "task manager", "gestor de tarefas" },
+    new[] { "painel de controle", "control panel", "painel de controlo" },
+    new[] { "prompt de comando", "command prompt", "linha de comandos" },
+    new[] { "gravador de som", "sound recorder", "gravador de voz", "voice recorder" },
+    new[] { "fotos", "photos", "fotografias" },
+    new[] { "calendario", "calendar" },
+    new[] { "clima", "weather", "meteorologia" },
+    new[] { "mapas", "maps" },
+    new[] { "email", "mail", "correio" },
+    new[] { "notas autoadesivas", "sticky notes" },
+  };
+
+  /// <summary>The name asked for, then what the same program is called in other languages.</summary>
+  public static List<string> Names(string wanted) {
+    var plain = Plain(wanted);
+    var names = new List<string> { wanted };
+    foreach (var group in Same) {
+      if (group.Contains(plain)) names.AddRange(group.Where(name => name != plain));
+    }
+    return names;
+  }
+
   public static string Clip(string text, int max) {
     text = string.Join(" ", (text ?? "").Split((char[])null, StringSplitOptions.RemoveEmptyEntries));
     return text.Length > max ? text.Substring(0, max - 1) + "…" : text;
@@ -258,11 +289,13 @@ static class Desktop {
       return windows.FirstOrDefault(window => window.Handle == active) ?? windows.FirstOrDefault();
     }
     // The list is in screen order, so a tie goes to the window in front.
-    return All().Select(window => new { window, score = Score(window, app) })
-      .Where(entry => entry.score > 0)
-      .OrderByDescending(entry => entry.score)
-      .Select(entry => entry.window)
-      .FirstOrDefault();
+    var open = All();
+    return Args.Names(app).Select(name => open.Select(window => new { window, score = Score(window, name) })
+        .Where(entry => entry.score > 0)
+        .OrderByDescending(entry => entry.score)
+        .Select(entry => entry.window)
+        .FirstOrDefault())
+      .FirstOrDefault(window => window != null);
   }
 
   public static Window Find(string app) {
@@ -363,11 +396,12 @@ static class Apps {
   }
 
   static string PathOf(string name) {
-    return All().Select(app => new { app.Value, score = Args.Match(app.Key, name), app.Key.Length })
-      .Where(app => app.score >= 60)
-      .OrderByDescending(app => app.score).ThenBy(app => app.Length)
-      .Select(app => app.Value)
-      .FirstOrDefault();
+    return Args.Names(name).Select(wanted => All().Select(app => new { app.Value, score = Args.Match(app.Key, wanted), app.Key.Length })
+        .Where(app => app.score >= 60)
+        .OrderByDescending(app => app.score).ThenBy(app => app.Length)
+        .Select(app => app.Value)
+        .FirstOrDefault())
+      .FirstOrDefault(path => path != null);
   }
 
   static bool IsAddress(string target) {
