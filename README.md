@@ -4,6 +4,34 @@ Assistente pessoal por voz para Windows. Você diz a palavra de ativação, faz 
 
 **[Baixar o instalador](https://github.com/pedroromeiro/Midnight-PC-Controller/releases/latest)** (Windows 64 bits)
 
+![Pedido por voz: o Midnight abre o Spotify e toca a música pedida](docs/imagens/demo-spotify.gif)
+
+## Veja funcionando
+
+As gravações abaixo mostram o programa atendendo pedidos feitos por voz, sem aceleração. A legenda no topo mostra o que foi dito.
+
+| | |
+| --- | --- |
+| **Ver as horas**<br>![Pergunta das horas respondida por voz](docs/imagens/demo-horas.gif) | **Vídeo no YouTube**<br>![O Midnight abre o YouTube e coloca um vídeo](docs/imagens/demo-youtube.gif) |
+| **Conta na calculadora**<br>![O Midnight abre a calculadora e faz a conta](docs/imagens/demo-calculadora.gif) | **Configurações do Windows**<br>![O Midnight abre as configurações de Bluetooth](docs/imagens/demo-configuracoes.gif) |
+| **Lembrete**<br>![O Midnight agenda um lembrete para dali a uma hora](docs/imagens/demo-lembrete.gif) | |
+
+### Painel aberto
+
+Mostra a conversa, tudo o que ele fez no computador, as conexões e o estado da máquina.
+
+![Painel com a conversa e a lista de ações](docs/imagens/painel-conversa.png)
+
+### Núcleo recolhido
+
+Fica na frente dos outros programas, em qualquer canto da tela, e muda de cor conforme o que está fazendo.
+
+![Núcleo recolhido ouvindo, pensando, agindo e falando](docs/imagens/nucleo-estados.png)
+
+### Configurações
+
+![Aba Inteligência das configurações](docs/imagens/configuracoes.png)
+
 ## Instalar
 
 1. Abra o `Midnight-APX-Instalador-<versão>.exe` e siga o assistente. Não precisa de administrador.
