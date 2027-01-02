@@ -22,6 +22,9 @@ test("entende pedidos comuns ditos de vários jeitos", () => {
     ["Toca Adele Easy On Me no Spotify do Windows", { kind: "spotify", query: "Adele Easy On Me" }],
     ["toca Evidências, do Chitãozinho e Xororó, no Spotify", { kind: "spotify", query: "Evidências do Chitãozinho e Xororó" }],
     ["pesquisa por lo-fi para estudar no YouTube", { kind: "search", where: "youtube", query: "lo-fi para estudar" }],
+    ["manda uma mensagem no WhatsApp para o Stalin dizendo bom dia", { kind: "whatsapp", to: "Stalin", message: "bom dia" }],
+    ["envia uma mensagem para a Maria no WhatsApp dizendo que chegou", { kind: "whatsapp", to: "Maria", message: "que chegou" }],
+    ["Vá até o WhatsApp, encontre o contato Stalin e mande a seguinte mensagem. boiola", { kind: "whatsapp", to: "Stalin", message: "boiola" }],
   ]) {
     assert.deepEqual(ask(sentence), expected, sentence);
   }

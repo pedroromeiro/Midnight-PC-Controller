@@ -19,6 +19,7 @@ const STEPS = {
   go: () => "Navegando",
   app: (value) => `Indo para ${clip(value, 40)}`,
   spotify: (value) => `Tocando no Spotify: ${clip(value, 40)}`,
+  whatsapp: (value) => `Enviando no WhatsApp para ${clip(value?.to, 30)}`,
   volume: (value) => `Volume ${value}`,
   media: (value) => ({ play: "Continuando", pause: "Pausando", next: "Próxima música", previous: "Música anterior" })[value] ?? "Controlando a música",
   click: (value) => `Clicando em ${clip(value, 40)}`,

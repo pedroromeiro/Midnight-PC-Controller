@@ -1,7 +1,7 @@
 {
   "name": "midnight-apx",
   "productName": "Midnight APX",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "Assistente pessoal por voz que controla o Windows e o navegador.",
   "private": true,
   "type": "module",

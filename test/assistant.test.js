@@ -234,6 +234,7 @@ test("descreve as ações", () => {
   const steps = [{ open: "https://www.youtube.com/x" }, { click: "/watch" }, { wait: "Assistir" }];
   assert.equal(describeTool("chrome_do", { steps }), "Abrindo youtube.com, Clicando em /watch");
   assert.equal(describeTool("pc_do", { app: "Notepad", steps: [{ wait: 1 }] }), "Trabalhando em Notepad");
+  assert.equal(describeTool("pc_do", { app: "WhatsApp", steps: [{ whatsapp: { to: "Stalin", message: "oi" } }] }), "Enviando no WhatsApp para Stalin");
   assert.equal(describeTool("pc_do", {}), "Trabalhando em um programa");
   assert.equal(describeTool("ferramenta_nova", {}), "ferramenta nova");
   const code = `return await tools.pc_read({app:"Notepad"})`;

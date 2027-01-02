@@ -86,6 +86,12 @@ const SPOTIFY =
   /^(?:toca|toque|tocar|coloca|coloque|poe|bota|bote|reproduz|reproduza)\s+(?:(?:ai|la)\s+)?(?:(?:a|o|uma|um)\s+)?(?:(?:musica|faixa|cancao|som)\s+)?(.+?)\s+(?:no|pelo|la no|ai no)\s+spotify(?:\s+(?:do|no|aqui no)\s+(?:windows|pc|computador))?$/;
 // Things that are not a song or an artist need someone to choose.
 const NOT_A_SONG = /\b(?:playlist|album|radio|podcast|episodio|curtidas|discografia|minhas?|meus?|qualquer|alguma?|aleatori\w+)\b/;
+const WHATSAPP = [
+  /^(?:manda|mande|envia|envie)\s+(?:uma\s+)?mensagem\s+(?:no\s+|pelo\s+)?whatsapp\s+para\s+(?:o\s+|a\s+)?(.+?)\s+(?:dizendo|falando|com\s+o\s+texto)\s+(.+)$/,
+  /^(?:manda|mande|envia|envie)\s+(?:uma\s+)?mensagem\s+para\s+(?:o\s+|a\s+)?(.+?)\s+(?:no|pelo)\s+whatsapp\s+(?:dizendo|falando|com\s+o\s+texto)\s+(.+)$/,
+  /^(?:manda|mande|envia|envie)\s+(?:um\s+)?whatsapp\s+para\s+(?:o\s+|a\s+)?(.+?)\s+(?:dizendo|falando|com\s+o\s+texto)\s+(.+)$/,
+  /^(?:va|vai)\s+(?:ate\s+)?(?:o\s+)?whatsapp,?\s+(?:e\s+)?(?:encontre|procure|abra|ache)\s+(?:o\s+)?(?:contato|conversa)\s+(.+?)\s+e\s+(?:mande|envie)\s+(?:a\s+)?seguinte\s+mensagem[.:, ]+(.+)$/,
+];
 const SEARCH_AFTER = /^(?:pesquisa|pesquise|pesquisar|procura|procure|busca|busque)\s+(?:(?:por|pelo|pela|sobre)\s+)?(.+?)\s+no\s+(youtube|google)$/;
 const SEARCH_BEFORE = /^(?:pesquisa|pesquise|pesquisar|procura|procure|busca|busque)\s+no\s+(youtube|google)\s+(?:(?:por|pelo|pela|sobre)\s+)?(.+)$/;
 const DOMAIN = /^(?:www\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|br|net|org|io|dev|app|tv|gov|edu|ai|me|info)(?:\/\S*)?$/;
@@ -141,6 +147,14 @@ export function understand(sentence, wakeWord = "") {
     const query = text.slice(start, start + song[1].length).replace(/,/g, " ").replace(/^(?:d[aeo]s?)\s+/i, "").replace(/\s+/g, " ").trim();
     return { kind: "spotify", query };
   }
+  // Sending a WhatsApp message is one whole order, even with the comma it usually has.
+  for (const pattern of WHATSAPP) {
+    const match = plain.match(pattern);
+    if (!match) continue;
+    const to = original(match, 1).trim();
+    const message = original(match, 2).trim();
+    if (to && message) return { kind: "whatsapp", to, message };
+  }
   if (COMPOUND.test(plain)) return null;
 
   for (const [pattern, build] of RULES) {
@@ -189,13 +203,14 @@ const LABELS = {
   volume: ({ set, mute }) => (set !== undefined ? `Volume em ${set}%` : mute ? "Tirando o som" : mute === false ? "Voltando o som" : "Ajustando o volume"),
   media: ({ want }) => ({ next: "Próxima música", previous: "Música anterior", play: "Continuando", pause: "Pausando" })[want],
   spotify: ({ query }) => `Tocando no Spotify: ${query}`,
+  whatsapp: ({ to }) => `Enviando no WhatsApp para ${to}`,
   search: ({ where, query }) => `Pesquisando no ${where === "youtube" ? "YouTube" : "Google"}: ${query}`,
   site: ({ name }) => `Abrindo ${name}`,
   folder: ({ name }) => `Abrindo ${name}`,
   open: ({ name }) => `Abrindo ${name}`,
 };
 
-const ON_SCREEN = new Set(["open", "site", "folder", "search", "spotify"]);
+const ON_SCREEN = new Set(["open", "site", "folder", "search", "spotify", "whatsapp"]);
 
 export class QuickActions {
   #programs = new Map();
@@ -261,6 +276,17 @@ export class QuickActions {
     if (!complete) return null;
     const [artist, ...song] = title.split(" - ");
     return song.length ? `Tocando ${song.join(" - ")}, de ${artist}.` : "Está tocando.";
+  }
+
+  async _whatsapp({ to, message }) {
+    try {
+      const { complete, text } = await this.hands.ask("do", { steps: [{ whatsapp: { to, message } }] });
+      if (complete || /\bmandei\b/.test(text ?? "")) return `Mensagem enviada para ${to}.`;
+      // Never hand this to the AI: it could send the same message twice.
+      return `Não consegui confirmar se a mensagem para ${to} saiu.`;
+    } catch {
+      return `Não consegui confirmar se a mensagem para ${to} saiu.`;
+    }
   }
 
   async _search({ where, query }) {

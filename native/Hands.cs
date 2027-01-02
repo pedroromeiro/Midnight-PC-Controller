@@ -39,6 +39,9 @@ class Window {
   public string Title;
   public string Process;
   public uint Pid;
+  // The window that really draws the content, when the app only shows a frame
+  // (WhatsApp and other WinUI programs run their pages in a WebView2 window).
+  public IntPtr Content;
 }
 
 class Item {
@@ -126,6 +129,9 @@ static class Program {
         return "Na frente.";
       case "title":
         return Desktop.Find(Args.Text(request, "app")).Title;
+      case "area":
+        var rect = Native.AreaOf(Desktop.Find(Args.Text(request, "app")).Handle);
+        return new Dictionary<string, object> { { "left", rect.Left }, { "top", rect.Top }, { "width", rect.Right - rect.Left }, { "height", rect.Bottom - rect.Top } };
       case "volume":
         return Audio.Volume(request);
       case "media":
@@ -259,8 +265,51 @@ static class Desktop {
     return found;
   }
 
+  // WinUI 3 apps (WhatsApp, Phone Link) are a frame whose content lives in a
+  // separate msedgewebview2 window, usually with the unread count in its title.
+  static bool IsWebView(IntPtr handle) {
+    if (Native.ClassOf(handle) != "Chrome_WidgetWin_1") return false;
+    uint pid;
+    Native.GetWindowThreadProcessId(handle, out pid);
+    return ProcessName(pid).Equals("msedgewebview2", StringComparison.OrdinalIgnoreCase);
+  }
+
+  static string BareTitle(string title) {
+    return Regex.Replace(title ?? "", @"^\(\d+\)\s*", "");
+  }
+
+  static bool SameTitle(string first, string second) {
+    var a = Args.Plain(BareTitle(first));
+    var b = Args.Plain(BareTitle(second));
+    return a.Length > 0 && b.Length > 0 && (a == b || a.StartsWith(b + " ") || b.StartsWith(a + " "));
+  }
+
+  static bool BigEnough(IntPtr handle) {
+    var area = Native.AreaOf(handle);
+    return area.Right - area.Left >= 200 && area.Bottom - area.Top >= 120;
+  }
+
+  /// <summary>The WebView2 window of a WinUI program, found again after it reopens.</summary>
+  public static IntPtr ContentOf(Window window) {
+    if (window.Content != IntPtr.Zero && Native.IsWindow(window.Content)) return window.Content;
+    window.Content = IntPtr.Zero;
+    if (window.Handle == IntPtr.Zero || Native.ClassOf(window.Handle) != "WinUIDesktopWin32WindowClass") return IntPtr.Zero;
+    var title = window.Title;
+    if (string.IsNullOrEmpty(title)) title = Native.TitleOf(window.Handle);
+    IntPtr found = IntPtr.Zero;
+    Native.EnumWindows((handle, _) => {
+      if (handle == window.Handle || !Native.IsWindow(handle) || !IsWebView(handle)) return true;
+      if (!SameTitle(Native.TitleOf(handle), title) || !BigEnough(handle)) return true;
+      found = handle;
+      return false;
+    }, IntPtr.Zero);
+    window.Content = found;
+    return found;
+  }
+
   public static List<Window> All() {
     var list = new List<Window>();
+    var views = new List<Window>();
     Native.EnumWindows((handle, _) => {
       if (!Shown(handle)) return true;
       var title = Native.TitleOf(handle);
@@ -269,9 +318,17 @@ static class Desktop {
       uint pid;
       Native.GetWindowThreadProcessId(handle, out pid);
       pid = RealPid(handle, pid);
-      list.Add(new Window { Handle = handle, Title = title, Pid = pid, Process = ProcessName(pid) });
+      var window = new Window { Handle = handle, Title = title, Pid = pid, Process = ProcessName(pid) };
+      if (IsWebView(handle)) views.Add(window); else list.Add(window);
       return true;
     }, IntPtr.Zero);
+    foreach (var view in views.ToList()) {
+      if (!BigEnough(view.Handle)) continue;
+      var host = list.FirstOrDefault(other => Native.ClassOf(other.Handle) == "WinUIDesktopWin32WindowClass" && SameTitle(other.Title, view.Title));
+      if (host == null) { list.Add(view); continue; }
+      host.Content = view.Handle;
+      views.Remove(view);
+    }
     return list;
   }
 
@@ -531,6 +588,9 @@ static class Reader {
     var field = type == ControlType.Edit || type == ControlType.ComboBox;
     if (string.IsNullOrWhiteSpace(name) && field) {
       name = Cached(element, AutomationElement.HelpTextProperty, "");
+      // WhatsApp's search box loses its placeholder name after the first use
+      // and only keeps the automatic id; its class still tells what it is.
+      if (name.Length == 0 && element.Cached.ClassName.IndexOf("html-input", StringComparison.OrdinalIgnoreCase) >= 0) name = "Pesquisar ou começar uma nova conversa";
       if (name.Length == 0) name = element.Cached.AutomationId;
     }
     if (string.IsNullOrWhiteSpace(name) && !field) return null;
@@ -560,7 +620,10 @@ static class Reader {
   // Some popups show up both on their own and inside the window.
   static List<Item> ScanAll(Window window) {
     var seen = new HashSet<int>();
-    return Desktop.Surfaces(window).SelectMany(Scan).Where(item => seen.Add(Reference(item))).ToList();
+    var handles = Desktop.Surfaces(window);
+    var content = Desktop.ContentOf(window);
+    if (content != IntPtr.Zero && !handles.Contains(content)) handles.Add(content);
+    return handles.SelectMany(Scan).Where(item => seen.Add(Reference(item))).ToList();
   }
 
   // A row, its link and its button often repeat the same name: only the most useful one stays.
@@ -592,6 +655,19 @@ static class Reader {
     AutomationElement element;
     if (!References.TryGetValue(id, out element)) throw new Problem("Não existe o elemento [" + id + "]. Leia a janela de novo.");
     return element;
+  }
+
+  /// <summary>Text still being typed inside a field is a draft, not a result.</summary>
+  public static bool InsideField(AutomationElement element) {
+    try {
+      var parent = TreeWalker.ControlViewWalker.GetParent(element);
+      for (var depth = 0; depth < 4 && parent != null && parent != AutomationElement.RootElement; depth++) {
+        var type = parent.Current.ControlType;
+        if (type == ControlType.Edit || type == ControlType.ComboBox || type == ControlType.Document) return true;
+        parent = TreeWalker.ControlViewWalker.GetParent(parent);
+      }
+    } catch (ElementNotAvailableException) { } catch (COMException) { }
+    return false;
   }
 
   public static string Label(Item item) {
@@ -741,9 +817,102 @@ class Routine {
     } else if (step.ContainsKey("spotify")) {
       window = Spotify.Play(Args.Text(step, "spotify"));
       done.Add("está tocando " + window.Title + " no Spotify");
+    } else if (step.ContainsKey("whatsapp")) {
+      var request = step["whatsapp"] as Dictionary<string, object>;
+      if (request == null) throw new Problem("O passo whatsapp precisa de to e message.");
+      WhatsApp(request);
     } else {
-      throw new Problem("Passo desconhecido. Use open, app, click, type, key, wait, scroll, volume, media ou spotify.");
+      throw new Problem("Passo desconhecido. Use open, app, click, type, key, wait, scroll, volume, media, spotify ou whatsapp.");
     }
+  }
+
+  // ---- WhatsApp ----
+
+  static readonly Regex ClockInName = new Regex(@"\s+\d{1,2}:\d{2}\b");
+  static readonly Regex DateInName = new Regex(@"\s+(?:\d{1,2}/\d{1,2}(?:/\d{2,4})?|ontem|hoje|segunda(?:-feira)?|ter[cç]a(?:-feira)?|quarta(?:-feira)?|quinta(?:-feira)?|sexta(?:-feira)?|s[aá]bado|domingo)\b.*$", RegexOptions.IgnoreCase);
+
+  // "Stalin 17:15 https://... preview" and "Stalin 17:15" are both the chat "Stalin".
+  static string ChatName(string row) {
+    var text = row ?? "";
+    var cut = ClockInName.Match(text);
+    if (!cut.Success) cut = DateInName.Match(text);
+    if (cut.Success) text = text.Substring(0, cut.Index);
+    return Regex.Replace(text, @"\s+\((você|voce|you)\)\s*$", "", RegexOptions.IgnoreCase).Trim();
+  }
+
+  Item FindChat(string contact, int timeout) {
+    var clock = Stopwatch.StartNew();
+    for (;;) {
+      Program.CheckCancelled();
+      var matches = Reader.Candidates(Target(), contact, false, false)
+        .Where(item => (item.Type == ControlType.DataItem || item.Type == ControlType.ListItem) &&
+          Args.Plain(ChatName(item.Name)) == Args.Plain(contact)).ToList();
+      if (matches.Count > 0) {
+        var usable = matches.FirstOrDefault(item => CanInvoke(item.Element));
+        return usable ?? matches[0];
+      }
+      if (clock.ElapsedMilliseconds > timeout) throw new Problem("não achei o contato \"" + contact + "\" no WhatsApp.");
+      Thread.Sleep(200);
+    }
+  }
+
+  Item Composer() {
+    return Reader.Candidates(Target(), "Digite uma mensagem", true, false).FirstOrDefault(item => item.Type == ControlType.Edit);
+  }
+
+  Dictionary<string, object> Write(string into, string text, bool enter = false) {
+    return new Dictionary<string, object> { { "into", into }, { "type", text }, { "enter", enter } };
+  }
+
+  void WhatsApp(Dictionary<string, object> request) {
+    var contact = Args.Text(request, "to");
+    var message = Args.Text(request, "message");
+    if (string.IsNullOrWhiteSpace(contact)) throw new Problem("falta o contato do WhatsApp.");
+    if (string.IsNullOrEmpty(message)) throw new Problem("falta o texto da mensagem.");
+    if (window == null) {
+      window = Desktop.TryFind("WhatsApp");
+      if (window == null) window = Apps.Open("WhatsApp", null);
+    }
+    Desktop.Activate(window);
+    // Start from an empty search, then wait for the exact conversation row.
+    var search = Locate("Pesquisar", true, 1, WaitMs);
+    var current = Shown(search.Element);
+    if (current != null && current.Trim().Length > 0) Type(Write("Pesquisar", ""));
+    Type(Write("Pesquisar", contact));
+    var row = FindChat(contact, WaitMs);
+    done.Add("procurei " + contact);
+    if (!Invoke(row.Element)) Point(row.Element, false, false);
+    // Only write once the right conversation is in front, so the message never
+    // falls into another chat.
+    Item composer = null;
+    var clock = Stopwatch.StartNew();
+    while (clock.ElapsedMilliseconds < WaitMs) {
+      Program.CheckCancelled();
+      var found = Composer();
+      if (found != null && Args.Plain(found.Name).Contains(Args.Plain(contact))) { composer = found; break; }
+      Thread.Sleep(150);
+    }
+    if (composer == null) throw new Problem("cliquei em \"" + contact + "\", mas a conversa não abriu.");
+    done.Add("abri a conversa com " + contact);
+    Desktop.Activate(window);
+    // A draft left by the person is replaced by this message.
+    Type(Write("Digite uma mensagem", ""));
+    Type(Write("Digite uma mensagem", message, true));
+    // A sent message takes the text out of the field and puts the microphone button back.
+    var sent = false;
+    clock = Stopwatch.StartNew();
+    while (clock.ElapsedMilliseconds < 2500) {
+      var after = Composer();
+      if (after != null) {
+        var left = Shown(after.Element);
+        if (left == null || left.Trim().Length == 0) { sent = true; break; }
+      }
+      Thread.Sleep(100);
+    }
+    if (!sent) throw new Problem("escrevi \"" + Args.Clip(message, 40) + "\" para " + contact + ", mas não consegui confirmar que a mensagem saiu.");
+    done.Add("mandei \"" + Args.Clip(message, 60) + "\" para " + contact + " no WhatsApp");
+    var clear = Reader.Candidates(Target(), "End icon button", false, false).FirstOrDefault(item => item.Type == ControlType.Button && CanInvoke(item.Element));
+    if (clear != null) { Invoke(clear.Element); Thread.Sleep(200); }
   }
 
   static int? AsReference(string target) {
@@ -752,13 +921,25 @@ class Routine {
     return int.TryParse(text.Trim('[', ']'), out id) && (text.StartsWith("[") || id > 9) ? id : (int?)null;
   }
 
-  Item Locate(string wanted, bool field, int nth, int timeout, bool inOrder = false) {
+  Item Locate(string wanted, bool field, int nth, int timeout, bool inOrder = false, bool actionable = false) {
     var clock = Stopwatch.StartNew();
     for (;;) {
       Program.CheckCancelled();
       var found = Reader.Candidates(Target(), wanted, field, inOrder);
       // The exact name may still be loading, so a loose match waits a little.
-      if (found.Count >= nth && (wanted == null || inOrder || found[nth - 1].Score >= 65 || clock.ElapsedMilliseconds > 1200)) return found[nth - 1];
+      if (found.Count >= nth && (wanted == null || inOrder || found[nth - 1].Score >= 65 || clock.ElapsedMilliseconds > 1200)) {
+        if (actionable && !inOrder && nth == 1) {
+          // Web pages often repeat the same name on a row and on its inner
+          // clickable element. Prefer the one that can be clicked directly.
+          var pick = found[0];
+          foreach (var item in found.Take(12)) {
+            if (item.Score < pick.Score - 10) break;
+            if (CanInvoke(item.Element)) return item;
+          }
+          return pick;
+        }
+        return found[nth - 1];
+      }
       if (clock.ElapsedMilliseconds > timeout) break;
       Thread.Sleep(150);
     }
@@ -775,7 +956,7 @@ class Routine {
       element = Reader.ByReference(reference.Value);
       label = "[" + reference + "]";
     } else {
-      var item = Locate(wanted, false, Math.Max(1, Args.Number(step, "nth", 1)), Args.Number(step, "timeout", WaitMs / 1000) * 1000, Args.Flag(step, "first"));
+      var item = Locate(wanted, false, Math.Max(1, Args.Number(step, "nth", 1)), Args.Number(step, "timeout", WaitMs / 1000) * 1000, Args.Flag(step, "first"), true);
       if (item.Disabled) throw new Problem("\"" + item.Name + "\" está desativado agora.");
       element = item.Element;
       label = Reader.Label(item);
@@ -785,6 +966,17 @@ class Routine {
     if (twice || right || Args.Flag(step, "real") || !Invoke(element)) Point(element, twice, right);
     done.Add((right ? "cliquei com o botão direito em " : "cliquei em ") + label);
     Thread.Sleep(120);
+  }
+
+  public static bool CanInvoke(AutomationElement element) {
+    object pattern;
+    if (element.TryGetCurrentPattern(InvokePattern.Pattern, out pattern)) return true;
+    if (element.TryGetCurrentPattern(TogglePattern.Pattern, out pattern)) return true;
+    if (element.TryGetCurrentPattern(SelectionItemPattern.Pattern, out pattern) && element.Current.ControlType != ControlType.ListItem) return true;
+    if (element.TryGetCurrentPattern(ExpandCollapsePattern.Pattern, out pattern)) {
+      return ((ExpandCollapsePattern)pattern).Current.ExpandCollapseState != ExpandCollapseState.LeafNode;
+    }
+    return false;
   }
 
   /// <summary>Uses the action the program itself offers, which works without moving the mouse.</summary>
@@ -851,12 +1043,42 @@ class Routine {
     }
     if (!written) {
       Desktop.Activate(Target());
-      if (text.Length == 0 && !append) Input.Press("delete");
       var before = Shown(element);
-      Input.Write(text, real);
-      if (before != null && before != text && text.Length > 0) {
-        Thread.Sleep(120);
-        if (Shown(element) == before) throw new Problem("escrevi, mas \"" + into + "\" não mudou. Tente outro campo ou real: true.");
+      if (text.Length == 0 && !append && before != null) {
+        // Erase what is there, retrying if the program is slow to answer.
+        for (var round = 0; round < 3; round++) {
+          var current = Shown(element);
+          var many = Math.Min(200, (current ?? "").Trim('\n', '\r').Length);
+          if (many == 0) break;
+          for (var n = 0; n < many; n++) {
+            Input.Press("backspace");
+            Thread.Sleep(12);
+            if (n % 4 == 3 || n == many - 1) {
+              var mid = Shown(element);
+              if (mid != null && mid.Trim('\n', '\r').Length == 0) break;
+            }
+          }
+          Thread.Sleep(120);
+          var left = Shown(element);
+          if (left == null || left.Trim('\n', '\r').Length == 0) break;
+        }
+      } else {
+        Input.Write(text, real);
+      }
+      if (before != null) {
+        string after = before;
+        var expected = Tidy(text);
+        for (var tries = 0; tries < 10; tries++) {
+          Thread.Sleep(100);
+          after = Shown(element);
+          if (after == null) break;
+          if (text.Length == 0 && after.Trim().Length == 0) break;
+          if (text.Length > 0 && !append && Tidy(after) == expected) break;
+          if (text.Length > 0 && append && after != before) break;
+        }
+        if (text.Length == 0 && after != null && after.Trim().Length > 0) throw new Problem("não consegui apagar o texto de \"" + into + "\".");
+        if (text.Length > 0 && !append && after != null && Tidy(after) != expected) throw new Problem("escrevi, mas \"" + into + "\" ficou com \"" + Args.Clip(after, 60) + "\".");
+        if (text.Length > 0 && append && after == before) throw new Problem("escrevi, mas \"" + into + "\" não mudou. Tente outro campo ou real: true.");
       }
     }
     done.Add("escrevi \"" + Args.Clip(text, 40) + "\"");
@@ -870,6 +1092,20 @@ class Routine {
     }
     Input.Press("enter");
     done.Add("apertei enter");
+    // Some chat fields opened inside WebView2 ignore the real Enter; in that
+    // case use their own send button instead of typing the message again.
+    if (!written && element != null) {
+      Thread.Sleep(350);
+      var left = Shown(element);
+      if (left != null && Lines(left).Trim().Length > 0) {
+        var send = Reader.Candidates(Target(), "Enviar", false, false).FirstOrDefault(item => item.Type == ControlType.Button && !item.Disabled && CanInvoke(item.Element));
+        if (send == null) send = Reader.Candidates(Target(), "Send", false, false).FirstOrDefault(item => item.Type == ControlType.Button && !item.Disabled && CanInvoke(item.Element));
+        if (send != null && Invoke(send.Element)) {
+          done.Add("cliquei em " + Reader.Label(send));
+          Thread.Sleep(200);
+        }
+      }
+    }
   }
 
   static bool SetValue(AutomationElement element, string text, bool append) {
@@ -921,6 +1157,11 @@ class Routine {
     return text.Replace("\r\n", "\n").Replace('\r', '\n');
   }
 
+  // Web pages pad their fields with spaces and non-breaking spaces.
+  static string Tidy(string text) {
+    return Regex.Replace(Lines(text ?? "").Replace('\u00A0', ' '), @"\s+", " ").Trim();
+  }
+
   void Wait(Dictionary<string, object> step) {
     var wanted = Args.Text(step, "wait");
     // A number is a pause, but "1.776" may be a text to wait for.
@@ -935,7 +1176,8 @@ class Routine {
       Follow();
       if (Args.Match(Native.TitleOf(Target().Handle), wanted) > 0) break;
       // Something below the visible part counts too, but what is on the screen is a better proof.
-      if (Reader.Candidates(Target(), wanted, false, false).Any(item => !item.Hidden || clock.ElapsedMilliseconds > 1500)) break;
+      // Text still sitting in a field is not proof that the action worked.
+      if (Reader.Candidates(Target(), wanted, false, false).Any(item => item.Type != ControlType.Edit && item.Type != ControlType.ComboBox && !Reader.InsideField(item.Element) && (!item.Hidden || clock.ElapsedMilliseconds > 1500))) break;
       if (clock.ElapsedMilliseconds > timeout) throw new Problem("\"" + wanted + "\" não apareceu em " + timeout / 1000 + " segundos.");
       Thread.Sleep(200);
     }
