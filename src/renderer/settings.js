@@ -57,6 +57,12 @@ function el(tag, props = {}, ...children) {
 }
 
 const failure = (err) => err.message.replace(/^.*?Error: /, "");
+const fileSize = (bytes) =>
+  bytes < 1024
+    ? `${bytes} B`
+    : bytes < 1024 * 1024
+      ? `${(bytes / 1024).toFixed(1).replace(".", ",")} KB`
+      : `${(bytes / (1024 * 1024)).toFixed(1).replace(".", ",")} MB`;
 let nextId = 0;
 
 function row(label, control, hint) {
@@ -358,12 +364,87 @@ export class Preferences {
       onchange: () => this.#save("user.city", city.value.trim()),
     });
     const instructions = el("textarea", {
-      rows: 4,
-      maxLength: 4000,
+      rows: 8,
       value: this.#value("ai.instructions"),
-      placeholder: "Exemplo: seja bem direto e evite piadas.",
+      placeholder: "Exemplo: seja bem direto e evite piadas. Pode colar um texto enorme aqui e anexar arquivos.",
       onchange: () => this.#save("ai.instructions", instructions.value),
     });
+    const files = el("div", { className: "files" });
+    const attachStatus = el("span", { className: "status" });
+    const renderFiles = (list) => {
+      files.replaceChildren();
+      if (!list.length) {
+        files.append(el("p", { className: "empty-files" }, "Nenhum arquivo anexado."));
+        return;
+      }
+      for (const file of list) {
+        const remove = el(
+          "button",
+          {
+            type: "button",
+            onclick: async () => {
+              remove.disabled = true;
+              try {
+                await this.#save("ai.instructions", instructions.value);
+                renderFiles(await midnight.request("remove-instructions-file", { id: file.id }));
+              } catch (err) {
+                attachStatus.textContent = failure(err);
+                remove.disabled = false;
+              }
+            },
+          },
+          "Remover",
+        );
+        files.append(
+          el(
+            "div",
+            { className: "file" },
+            el("span", { className: "file-name" }, file.name),
+            el("small", {}, `${file.kind === "text" ? "texto incluído" : "guardado para abrir"} · ${fileSize(file.size)}`),
+            remove,
+          ),
+        );
+      }
+    };
+    files.append(el("p", { className: "empty-files" }, "Carregando…"));
+    queueMicrotask(async () => {
+      try {
+        renderFiles(await midnight.request("instructions-files"));
+      } catch {
+        renderFiles([]);
+      }
+    });
+    const attach = el(
+      "button",
+      {
+        type: "button",
+        onclick: async () => {
+          attach.disabled = true;
+          attachStatus.textContent = "Abrindo…";
+          try {
+            await this.#save("ai.instructions", instructions.value);
+            const updated = await midnight.request("attach-instructions");
+            if (updated) {
+              renderFiles(updated);
+              attachStatus.textContent = updated.length ? `${updated.length} ${updated.length === 1 ? "arquivo anexado" : "arquivos anexados"}.` : "";
+            } else {
+              attachStatus.textContent = "";
+            }
+          } catch (err) {
+            attachStatus.textContent = failure(err);
+          }
+          attach.disabled = false;
+        },
+      },
+      "Anexar arquivos",
+    );
+    const instructionsBox = el(
+      "div",
+      { className: "instructions-box" },
+      instructions,
+      el("div", { className: "actions" }, attach, attachStatus),
+      files,
+    );
     return [
       ...rows,
       row("Modelo", select),
@@ -406,7 +487,11 @@ export class Preferences {
         "Fallback para Ollama local",
         "Se a nuvem falhar ou ficar sem internet, alterna automaticamente para o Ollama rodando no seu PC.",
       ),
-      row("Instruções", instructions, "Como você quer que ele se comporte."),
+      row(
+        "Instruções",
+        instructionsBox,
+        "Como você quer que ele se comporte. Pode colar um texto enorme ou anexar arquivos: os de texto entram nas instruções e os demais ficam guardados para ele abrir quando precisar.",
+      ),
     ];
   }
 

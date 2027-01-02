@@ -33,7 +33,7 @@ const FIELDS = {
   "ai.quick": [true, bool],
   "ai.adhd": [false, bool],
   "ai.fallbackOllama": [false, bool],
-  "ai.instructions": ["", text(4000)],
+  "ai.instructions": ["", (value) => typeof value === "string"],
   "tts.enabled": [true, bool],
   "tts.provider": ["windows", text(40)],
   "tts.speed": [1, between(0.5, 2)],

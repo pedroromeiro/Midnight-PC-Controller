@@ -23,6 +23,7 @@ import electronUpdater from "electron-updater";
 import { AI_PROVIDERS, checkAI, findProvider, missingForAI, pickEffort, pickModel } from "./ai.js";
 import { AppTracker } from "./app-tracker.js";
 import { Assistant } from "./assistant.js";
+import { addAttachment, listAttachments, removeAttachment } from "./attachments.js";
 import { Backend } from "./backend.js";
 import { family, findBrowsers, openGuide, writeGuide } from "./browsers.js";
 import { EXTENSION_ID, HUB_PORT, RESOURCES, ROOT, loadPairing } from "./config.js";
@@ -921,6 +922,28 @@ async function start() {
     drained: () => speech.drained(),
 
     set: ({ name, value }) => settings.set(String(name), value),
+    "instructions-files": () => listAttachments(backend.agentDir),
+    "attach-instructions": async () => {
+      const { canceled, filePaths } = await dialog.showOpenDialog(window, {
+        title: "Anexar arquivos às instruções",
+        properties: ["openFile", "multiSelections"],
+      });
+      if (canceled || !filePaths.length) return null;
+      for (const file of filePaths) {
+        try {
+          addAttachment(backend.agentDir, file);
+        } catch (err) {
+          throw new Error(`Não consegui anexar "${path.basename(file)}": ${err.message}`);
+        }
+      }
+      backend.writeConfig();
+      return listAttachments(backend.agentDir);
+    },
+    "remove-instructions-file": ({ id }) => {
+      const files = removeAttachment(backend.agentDir, String(id));
+      backend.writeConfig();
+      return files;
+    },
     "set-key": ({ id, value }) => {
       const known =
         EXTRA_KEYS.has(id) || [...catalog.ai, ...catalog.stt, ...catalog.tts].some((provider) => provider.key === id);

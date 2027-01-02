@@ -6,6 +6,7 @@ import path from "node:path";
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { openCodeConfig } from "./ai.js";
+import { instructionAttachments } from "./attachments.js";
 
 const START_TIMEOUT_MS = 40000;
 
@@ -21,7 +22,7 @@ const ADHD_PROMPT = `# Modo Foco (TDAH)
 - Se a tarefa for grande, proponha apenas o primeiro passo de cada vez.
 - Evite blocos longos de texto; se o assunto mudar, dê um lembrete gentil do foco anterior se relevante.`;
 
-export function personalInstructions(settings, folders = {}, memorySection = "") {
+export function personalInstructions(settings, folders = {}, memorySection = "", attachments = []) {
   const name = settings.get("user.name").trim();
   const city = settings.get("user.city")?.trim?.() ?? "";
   const extra = settings.get("ai.instructions").trim();
@@ -41,6 +42,14 @@ export function personalInstructions(settings, folders = {}, memorySection = "")
   if (memorySection) parts.push(memorySection);
   if (adhd) parts.push(ADHD_PROMPT);
   if (extra) parts.push(`# Preferências do usuário para o seu comportamento\n\n${extra}`);
+  if (attachments.length) {
+    const files = attachments.map((item) =>
+      item.kind === "text"
+        ? `## ${item.name}\n\n${item.text}`
+        : `## ${item.name}\n\nArquivo anexado pelo usuário, guardado em \`${item.path}\`. Quando precisar do conteúdo dele, abra esse arquivo com as suas ferramentas.`,
+    );
+    parts.push(`# Arquivos anexados às instruções\n\n${files.join("\n\n")}`);
+  }
   return parts.length ? `${parts.join("\n\n")}\n` : "";
 }
 
@@ -64,7 +73,7 @@ export class Backend {
       if (!fs.existsSync(file)) fs.writeFileSync(file, content);
     }
     const mem = typeof this.memorySection === "function" ? this.memorySection() : "";
-    fs.writeFileSync(path.join(agentDir, "instructions.md"), personalInstructions(settings, this.folders, mem));
+    fs.writeFileSync(path.join(agentDir, "instructions.md"), personalInstructions(settings, this.folders, mem, instructionAttachments(agentDir)));
     const copy = (from, to) => {
       const target = path.join(this.configDir, to);
       fs.mkdirSync(path.dirname(target), { recursive: true });

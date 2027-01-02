@@ -162,6 +162,17 @@ test("o nome escolhido entra nas instruções do assistente", () => {
   settings.set("ai.instructions", "Seja direto.");
   assert.match(personalInstructions(settings), /Zé da Silva[^]*Seja direto\./);
   assert.match(personalInstructions(settings, { Documentos: "D:\\Docs" }), /- Documentos: D:\\Docs/);
+  const giant = "Regra de comportamento. ".repeat(500);
+  assert.ok(giant.length > 4000);
+  settings.set("ai.instructions", giant);
+  assert.equal(settings.get("ai.instructions"), giant);
+  assert.match(personalInstructions(settings), /Regra de comportamento\./);
+  const attached = personalInstructions(settings, {}, "", [
+    { name: "regras.md", kind: "text", text: "Sempre responda curto." },
+    { name: "manual.pdf", kind: "file", path: "D:\\Docs\\manual.pdf", size: 120 },
+  ]);
+  assert.match(attached, /## regras\.md[^]*Sempre responda curto\./);
+  assert.match(attached, /## manual\.pdf[^]*D:\\Docs\\manual\.pdf/);
   assert.equal(settings.export({ withKeys: false }).values["user.name"], "Zé da Silva");
   assert.throws(() => settings.set("user.name", "a\nb"));
 });

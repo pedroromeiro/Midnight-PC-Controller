@@ -577,7 +577,14 @@ body[data-mode="orb"] #settings { display: none; }
   background: var(--void);
   color: var(--moon);
 }
-#settings-page textarea { resize: vertical; }
+#settings-page textarea { resize: vertical; min-height: 170px; }
+.instructions-box { display: grid; gap: 10px; }
+.files { display: grid; gap: 6px; }
+.files .empty-files { margin: 0; color: var(--haze); font-size: 14px; }
+.file { display: flex; align-items: center; gap: 10px; padding: 7px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--void); }
+.file-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.file small { flex: none; color: var(--haze); font-size: 13px; }
+.file button { flex: none; }
 #settings-page ::placeholder { color: var(--haze); opacity: 1; }
 #settings-page input[type="checkbox"] { justify-self: start; width: 18px; height: 18px; margin: 0; accent-color: var(--light); }
 #settings-page input[type="range"] { flex: 1; min-width: 0; accent-color: var(--light); }
