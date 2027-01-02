@@ -1,5 +1,7 @@
 // Talks to midnight-hands.exe, which reads and controls Windows programs.
+// Emits "event" for out-of-band Pilot/target notifications without interrupting request/reply pairing.
 
+import { EventEmitter } from "node:events";
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 
@@ -8,12 +10,13 @@ const LIMIT_MS = { do: 120000 };
 const DEFAULT_LIMIT_MS = 30000;
 const CANCEL_MS = 2500;
 
-export class Hands {
+export class Hands extends EventEmitter {
   #child = null;
   #pending = new Map();
   #nextId = 1;
 
   constructor(file) {
+    super();
     this.file = file;
   }
 
@@ -30,7 +33,17 @@ export class Hands {
     child.on("exit", () => ended("O programa não respondeu ao controle do Windows. Pode haver um aviso aberto nele."));
     child.stdin.on("error", () => {});
     createInterface({ input: child.stdout }).on("line", (line) => {
-      const { id, ...reply } = JSON.parse(line);
+      let msg;
+      try {
+        msg = JSON.parse(line);
+      } catch {
+        return;
+      }
+      if (msg.event) {
+        this.emit("event", msg);
+        return;
+      }
+      const { id, ...reply } = msg;
       this.#pending.get(id)?.(reply);
       this.#pending.delete(id);
     });

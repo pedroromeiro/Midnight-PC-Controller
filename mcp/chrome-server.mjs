@@ -4,7 +4,10 @@
 
 import fs from "node:fs";
 import { findElements, isSure, parseElements, plain } from "./match.mjs";
+import { redactText } from "./redact.mjs";
 import { SAY, failure, serve, text, tool } from "./server.mjs";
+
+const PASSWORD_FIELD_RE = /\b(?:password|passcode|passwd|senha|pin|otp|cvv|cvc|card\s*number|cart[ãa]o)\b/i;
 
 const FIND_MS = 8000;
 const POLL_MS = 250;
@@ -170,6 +173,9 @@ async function runStep(step, where) {
     return `cliquei em "${step.click}"`;
   }
   if (step.type !== undefined) {
+    if (step.into && PASSWORD_FIELD_RE.test(step.into)) {
+      throw new Error("Bloqueado por segurança: não digito em campos de senha, PIN, OTP ou cartão.");
+    }
     const ref = await locate(where, step.into, { field: true });
     await ask("type", { ...quick, ref, text: step.type, append: step.append, submit: step.enter });
     return `escrevi "${step.type.slice(0, 40)}"`;
@@ -219,17 +225,17 @@ async function runSteps({ steps, tab: id, browser: name }) {
     }
   }
   const page = frozen ? "" : await ask("read", { ...where, max_text: 2500, max_elements: 60, settle: 4000 }).catch((err) => err.message);
-  const result = [done.length ? `Feito: ${done.join("; ")}.` : "", problem ?? "", page].filter(Boolean).join("\n");
+  const result = redactText([done.length ? `Feito: ${done.join("; ")}.` : "", problem ?? "", page].filter(Boolean).join("\n"));
   return problem ? failure(result) : text(result);
 }
 
 async function call(name, args) {
   if (name === "do") return runSteps(args);
   const value = await ask(name, args);
-  if (!value?.image) return text(typeof value === "string" ? value : JSON.stringify(value));
+  if (!value?.image) return text(redactText(typeof value === "string" ? value : JSON.stringify(value)));
   return {
     content: [
-      { type: "text", text: value.text },
+      { type: "text", text: redactText(value.text) },
       { type: "image", data: value.image, mimeType: value.mimeType },
     ],
   };

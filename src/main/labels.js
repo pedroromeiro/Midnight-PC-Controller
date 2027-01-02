@@ -1,5 +1,7 @@
 // Turns tool calls into short sentences for the action log.
 
+import { classifyRisk } from "./safety.js";
+
 const clip = (value, max = 64) => {
   const text = String(value ?? "").replace(/\s+/g, " ").trim();
   return text.length > max ? `${text.slice(0, max - 1)}…` : text;
@@ -41,6 +43,7 @@ function describeSteps({ steps }, fallback) {
 const LABELS = {
   pc_do: (i) => describeSteps(i, `Trabalhando em ${i.app ?? "um programa"}`),
   pc_read: (i) => (i.app ? `Lendo ${i.app}` : "Vendo quais programas estão abertos"),
+  pc_ocr: (i) => (i.app ? `Lendo texto (OCR) em ${i.app}` : "Lendo texto da tela via OCR local"),
   pc_look: (i) => `Olhando a tela de ${i.app}`,
   pc_point: (i) => (i.action === "drag" ? `Arrastando em ${i.app}` : `Clicando em ${i.app}`),
   chrome_do: (i) => describeSteps(i, "Trabalhando na página"),
@@ -49,6 +52,31 @@ const LABELS = {
   chrome_close: () => "Fechando abas",
   chrome_read: () => "Lendo a página",
   chrome_screenshot: () => "Olhando a página",
+  assistant_weather: (i) => `Consultando o clima${i.city ? ` em ${clip(i.city, 30)}` : ""}`,
+  assistant_news: (i) => (i.topic ? `Notícias sobre ${clip(i.topic, 32)}` : "Buscando manchetes"),
+  assistant_web_search: (i) => `Pesquisando: ${clip(i.query)}`,
+  assistant_morning_brief: () => "Preparando o resumo do dia",
+  assistant_reminders: (i) => ({ create: "Criando lembrete", list: "Vendo lembretes", cancel: "Cancelando lembrete" })[i.action] ?? "Lembretes",
+  assistant_memory: (i) => ({ save: "Salvando na memória", list: "Consultando memória", forget: "Esquecendo da memória" })[i.action] ?? "Memória",
+  assistant_routines: (i) => `Rotinas (${i.action ?? "gerenciando"})`,
+  assistant_calendar: () => "Consultando Google Calendar",
+  assistant_gmail: (i) => ({ check: "Verificando Gmail", draft: "Preparando rascunho de e-mail", send: "Enviando e-mail" })[i.action] ?? "Gmail",
+  assistant_pc_care: (i) =>
+    ({
+      health: "Verificando saúde do PC",
+      app_usage: "Consultando uso de aplicativos",
+      startup_list: "Vendo apps da inicialização",
+      startup_toggle: `Alterando inicialização de ${clip(i.name, 30)}`,
+      clean_temp: i.execute ? "Limpando arquivos temporários" : "Analisando arquivos temporários",
+      close_app: `Fechando ${clip(i.name, 30)}`,
+      brightness: "Ajustando brilho da tela",
+      lock: "Bloqueando o computador",
+      power: `Energia: ${i.power_action ?? ""}`,
+    })[i.action] ?? "Cuidando do PC",
+  assistant_clipboard: (i) => (i.action === "write" ? "Copiando para a área de transferência" : "Lendo a área de transferência"),
+  assistant_files: (i) => (i.action === "open" ? "Abrindo arquivo" : `Procurando arquivo: ${clip(i.query, 32)}`),
+  assistant_read_screen: () => "Lendo a tela localmente (privado)",
+  assistant_hud: () => "Ajustando visual do Midnight",
   shell: (i) => `Terminal: ${clip(i.description || i.command)}`,
   read: (i) => `Lendo ${fileName(i.path ?? i.filePath)}`,
   write: (i) => `Escrevendo ${fileName(i.path ?? i.filePath)}`,
@@ -90,18 +118,38 @@ export function describeTool(name, input) {
   return [...new Set(labels)].slice(0, 3).join(", ");
 }
 
-/** Question for the person when an action needs permission, with what will run. */
+/** Question for the person when an action needs permission, with risk tier and detail. */
 export function describePermission({ action, resources }, input) {
-  if (action === "shell") return { question: "Posso executar este comando no terminal?", detail: input?.command ?? resources.join("\n") };
-  if (action.startsWith("pc_")) return { question: "Posso controlar um programa do Windows?", detail: "" };
-  if (action.startsWith("chrome_")) return { question: "Posso mexer no navegador?", detail: "" };
+  const assessed = classifyRisk(action, input);
+  const riskMeta = { risk: assessed.risk, riskLabel: assessed.label, reason: assessed.reason };
+  if (action === "shell") return { ...riskMeta, question: "Posso executar este comando no terminal?", detail: input?.command ?? resources.join("\n") };
+  if (action.startsWith("pc_")) {
+    return {
+      ...riskMeta,
+      question: assessed.reason ? `Posso executar: ${assessed.reason}?` : "Posso controlar um programa do Windows?",
+      detail: input ? JSON.stringify(input, null, 2).slice(0, 400) : "",
+    };
+  }
+  if (action.startsWith("chrome_")) {
+    return {
+      ...riskMeta,
+      question: assessed.reason ? `Posso executar no navegador: ${assessed.reason}?` : "Posso mexer no navegador?",
+      detail: input ? JSON.stringify(input, null, 2).slice(0, 400) : "",
+    };
+  }
+  if (action === "assistant_gmail") {
+    return { ...riskMeta, question: assessed.reason ? `${assessed.reason}?` : "Posso acessar o Gmail?", detail: input ? JSON.stringify(input, null, 2).slice(0, 400) : "" };
+  }
+  if (action === "assistant_pc_care") {
+    return { ...riskMeta, question: assessed.reason ? `Posso executar: ${assessed.reason}?` : "Posso alterar uma configuração do PC?", detail: input ? JSON.stringify(input, null, 2).slice(0, 400) : "" };
+  }
   const question =
     { edit: "Posso mudar este arquivo?", read: "Posso ler este arquivo?", external_directory: "Posso acessar esta pasta?" }[action] ??
     `Posso usar ${action.replaceAll("_", " ")}?`;
-  return { question, detail: resources.join("\n") };
+  return { ...riskMeta, question, detail: resources.join("\n") };
 }
 
-const HANDS_ON = /^(pc_(?!read)|chrome_(?!tabs|read))/;
+const HANDS_ON = /^(pc_(?!read|ocr)|chrome_(?!tabs|read))/;
 
 /** True when the tool works on a window the panel could be covering. */
 export function needsScreen(name, input) {

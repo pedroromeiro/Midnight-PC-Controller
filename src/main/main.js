@@ -21,23 +21,59 @@ import {
 } from "electron";
 import electronUpdater from "electron-updater";
 import { AI_PROVIDERS, checkAI, findProvider, missingForAI, pickEffort, pickModel } from "./ai.js";
+import { AppTracker } from "./app-tracker.js";
 import { Assistant } from "./assistant.js";
 import { Backend } from "./backend.js";
 import { family, findBrowsers, openGuide, writeGuide } from "./browsers.js";
 import { EXTENSION_ID, HUB_PORT, RESOURCES, ROOT, loadPairing } from "./config.js";
+import {
+  buildCalendarAddLink,
+  buildMorningBrief,
+  checkGmail,
+  createGmailDraft,
+  getCalendarEvents,
+  getNews,
+  getWeather,
+  sendGmailDraft,
+  webSearchFree,
+} from "./daily-services.js";
 import { Hub } from "./hub.js";
+import { LocalApi } from "./local-api.js";
+import { MemoryStore } from "./memory.js";
 import { OpenCodeClient } from "./opencode.js";
 import { ORB_WINDOW, cornerBox, orbBox, placeOrb } from "./orb-place.js";
 import { PANEL, centerPanel, fitPanel, resizePanel, restoreUnder } from "./panel-place.js";
+import {
+  closeApp,
+  findUserFiles,
+  getSystemHealth,
+  listStartupApps,
+  openUserFile,
+  readClipboardSafe,
+  readScreenPrivately,
+  runPower,
+  scanTempFiles,
+  setBrightness,
+  setStartupApp,
+  writeClipboardSafe,
+} from "./pc-care.js";
+import { PilotOverlay } from "./pilot-overlay.js";
 import { QuickActions } from "./quick.js";
+import { Reminders, formatWhen } from "./reminders.js";
+import { Routines } from "./routines.js";
+import { AuditLog } from "./safety.js";
+import { collectSecrets } from "./secret-redactor.js";
 import { Settings } from "./settings.js";
 import { createStore } from "./store.js";
+import { TelegramBridge } from "./telegram.js";
 import { startTelemetry } from "./telemetry.js";
 import { Updater } from "./updater.js";
+import { analyzeWebcamFrame } from "./vision.js";
 import { SUGGESTED_WORDS } from "./voice/keywords.js";
 import { Speech } from "./voice/speech.js";
 import { STT_PROVIDERS, createTurn, tryTranscription } from "./voice/stt.js";
 import { TTS_PROVIDERS, listVoices, synthesize } from "./voice/tts.js";
+import { VoiceID } from "./voice/voice-id.js";
 import { createSpeechDetector, createWakeWord } from "./voice/wake-word.js";
 
 const ORIGIN = "midnight://app";
@@ -49,6 +85,18 @@ const TYPES = {
   ".js": "text/javascript",
   ".css": "text/css",
   ".woff2": "font/woff2",
+};
+
+const EXTRA_KEYS = new Set(["telegram", "gmail", "calendar"]);
+const ACCENT_HEX = {
+  midnight: "#7c9cff",
+  ultron: "#ff2a1f",
+  neon: "#2f9bff",
+  arc: "#3ee6ff",
+  crimson: "#ff4d5e",
+  gold: "#ffc247",
+  emerald: "#3dffa8",
+  violet: "#b388ff",
 };
 
 protocol.registerSchemesAsPrivileged([
@@ -69,6 +117,12 @@ async function start() {
     decrypt: (data) => safeStorage.decryptString(Buffer.from(data, "base64")),
   });
   const problems = [];
+  const folders = {
+    "Área de Trabalho": app.getPath("desktop"),
+    Documentos: app.getPath("documents"),
+    Downloads: app.getPath("downloads"),
+    Imagens: app.getPath("pictures"),
+  };
 
   serveInterface();
   const window = createWindow();
@@ -105,11 +159,7 @@ async function start() {
 
   // A maximized panel always on top would hide every other window.
   const wantsOnTop = () => settings.get("window.onTop") && !(mode === "panel" && maximized);
-  // The default level puts the window right behind the taskbar, and it stops being
-  // on top in computers where the taskbar itself is not.
   const applyOnTop = () => window.setAlwaysOnTop(wantsOnTop(), "screen-saver");
-  // Other programs can also take the window out of the top, or be always on top
-  // themselves. The orb goes above those too, but not over its own tray menu.
   let trayMenuOpen = false;
   const keepOnTop = setInterval(() => {
     if (!wantsOnTop() || !window.isVisible() || trayMenuOpen) return;
@@ -143,9 +193,6 @@ async function start() {
     setMode("panel", { focus: true });
   }
 
-  // Moves the orb, or moves and resizes the panel. The renderer only says when:
-  // the cursor position comes from the system, which is right even between
-  // monitors with different scales.
   let held = null;
   const drag = {
     start(edge) {
@@ -166,7 +213,6 @@ async function start() {
       const [dx, dy] = [cursor.x - held.cursor.x, cursor.y - held.cursor.y];
       const { bounds, edge } = held;
       const next = edge ? resizePanel(bounds, edge, dx, dy) : { ...bounds, x: bounds.x + dx, y: bounds.y + dy };
-      // Reading it back from the window would add a rounding error each time.
       if (mode === "panel") panel = next;
       window.setBounds(next);
     },
@@ -191,8 +237,7 @@ async function start() {
 
   // ---- Services ----
 
-  // Chrome loads the extension from this folder, so it has to stay in place
-  // when the app is updated.
+  mkdirSync(dataDir, { recursive: true });
   cpSync(path.join(RESOURCES, "extension"), extensionDir, {
     recursive: true,
     filter: (source) => path.basename(source) !== "pairing.json",
@@ -214,24 +259,25 @@ async function start() {
     .start()
     .catch((err) => report(`A ponte com os navegadores não abriu na porta ${HUB_PORT}: ${err.message}`));
 
-  const backend = new Backend({
-    settings,
-    resources: RESOURCES,
-    dataDir,
-    node: process.execPath,
-    pairingFile,
-    folders: {
-      "Área de Trabalho": app.getPath("desktop"),
-      Documentos: app.getPath("documents"),
-      Downloads: app.getPath("downloads"),
-      Imagens: app.getPath("pictures"),
-    },
+  const { Hands } = await import(pathToFileURL(path.join(RESOURCES, "mcp", "hands.mjs")));
+  const hands = new Hands(path.join(RESOURCES, "vendor", "midnight-hands.exe"));
+
+  const reminders = new Reminders(path.join(dataDir, "reminders.json"));
+  const memoryStore = new MemoryStore(path.join(dataDir, "memory.json"));
+  const routines = new Routines(path.join(dataDir, "routines.json"));
+  const audit = new AuditLog(path.join(dataDir, "action-audit.jsonl"));
+  const voiceId = new VoiceID(dataDir);
+  const appTracker = new AppTracker(path.join(dataDir, "app-usage.json"), { hands });
+  const pilotOverlay = new PilotOverlay({
+    origin: ORIGIN,
+    preload: path.join(ROOT, "src", "preload", "preload.cjs"),
   });
-  const client = new OpenCodeClient({
-    connect: () => backend.start(),
-    directory: backend.agentDir,
-    agent: "midnight",
+
+  hands.on("event", (ev) => {
+    if (ev.event === "pilot") pilotOverlay.push(ev);
   });
+
+  const secrets = () => collectSecrets(settings);
 
   const speech = new Speech({ synthesize: (text, signal) => synthesize(settings, text, signal) });
   speech.on("audio", (chunk) => ui({ type: "audio", chunk }));
@@ -240,32 +286,284 @@ async function start() {
   );
   speech.on("stopped", () => ui({ type: "silence" }));
 
-  const { Hands } = await import(pathToFileURL(path.join(RESOURCES, "mcp", "hands.mjs")));
-  const hands = new Hands(path.join(RESOURCES, "vendor", "midnight-hands.exe"));
-  const quick = new QuickActions({
+  // ---- Shared Assistant Services (used by both QuickActions & assistant MCP server) ----
+
+  let quick;
+  let assistant;
+
+  const toolHandlers = {
+    async weather({ city, days } = {}) {
+      const target = String(city ?? "").trim() || settings.get("user.city").trim();
+      return (await getWeather(target, { days })).summary;
+    },
+    async news({ topic, limit } = {}) {
+      return (await getNews(topic, { limit })).summary;
+    },
+    async web_search({ query, limit } = {}) {
+      return webSearchFree(query, { limit });
+    },
+    async morning_brief({ city } = {}) {
+      return buildMorningBrief({
+        city: String(city ?? "").trim() || settings.get("user.city").trim(),
+        icsUrl: settings.key("calendar") ?? "",
+        gmail: { email: settings.get("integrations.gmailEmail"), appPassword: settings.key("gmail") },
+        reminders,
+        secrets: secrets(),
+      });
+    },
+    async reminders({ action, text, when, id_or_text } = {}) {
+      if (action === "create") {
+        const { item, formatted } = reminders.create({ text, when });
+        return `Lembrete criado: "${item.text}" para ${formatted}.`;
+      }
+      if (action === "cancel") {
+        const { removed } = reminders.cancel(id_or_text);
+        return removed ? `Cancelei ${removed} ${removed === 1 ? "lembrete" : "lembretes"}.` : "Não encontrei nenhum lembrete com esse nome.";
+      }
+      const list = reminders.active();
+      if (!list.length) return "Você não tem lembretes ativos.";
+      return `Seus lembretes: ${list.map((r) => `${r.text} (${formatWhen(r.dueAt)})`).join("; ")}.`;
+    },
+    async memory({ action, fact, query } = {}) {
+      if (action === "save") {
+        const res = memoryStore.remember(fact, secrets());
+        return res.duplicate ? `Já me lembrava disso: "${fact}".` : `Guardado na memória: "${res.entry.fact}".`;
+      }
+      if (action === "forget") {
+        const { removed } = memoryStore.forget(query);
+        return removed ? `Esqueci ${removed} ${removed === 1 ? "anotação" : "anotações"}.` : `Não encontrei nada na memória sobre "${query}".`;
+      }
+      const list = memoryStore.list();
+      if (!list.length) return "Ainda não há fatos salvos na memória explícita.";
+      return `O que lembro sobre você: ${list.slice(-20).map((f) => f.fact).join("; ")}.`;
+    },
+    async routines({ action, trigger, steps } = {}) {
+      if (action === "list") {
+        const list = routines.list();
+        return list.length ? list.map((r) => `"${r.trigger}" -> ${r.steps.join(" + ")}`).join("\n") : "Nenhuma rotina cadastrada.";
+      }
+      if (action === "delete") {
+        return routines.remove(trigger) ? `Rotina "${trigger}" apagada.` : `Rotina "${trigger}" não encontrada.`;
+      }
+      if (action === "create") {
+        const created = routines.create(trigger, steps, (phrase) => quick.understand(phrase));
+        return `Rotina "${created.trigger}" salva com passos: ${created.steps.join(", ")}.`;
+      }
+      if (action === "run") {
+        const found = routines.find(trigger);
+        if (!found) throw new Error(`Rotina "${trigger}" não encontrada.`);
+        return quick.run({ kind: "routine_run", trigger: found.trigger, steps: found.steps });
+      }
+      throw new Error("Ação de rotina inválida.");
+    },
+    async calendar({ action, days, title, start, end, description, location } = {}) {
+      if (action === "add_link") {
+        const url = buildCalendarAddLink({ title, start, end, description, location });
+        await shell.openExternal(url);
+        return `Abri o Google Calendar já preenchido para "${title}". Basta clicar em Salvar.`;
+      }
+      return (await getCalendarEvents(settings.key("calendar") ?? "", { days })).summary;
+    },
+    async gmail({ action, limit, query, to, subject, body, draft_id } = {}) {
+      const email = settings.get("integrations.gmailEmail");
+      const appPassword = settings.key("gmail");
+      if (action === "check") {
+        return (await checkGmail({ email, appPassword, limit, query }, secrets())).summary;
+      }
+      if (action === "draft") {
+        const draft = createGmailDraft({ to, subject, body });
+        return `Rascunho criado (id: ${draft.id}) para ${draft.to}, assunto "${draft.subject}". Peça confirmação ao usuário antes de enviar.`;
+      }
+      if (action === "send") {
+        return sendGmailDraft({ email, appPassword, draftId: draft_id });
+      }
+      throw new Error("Ação do Gmail inválida.");
+    },
+    async pc_care({ action, name, enabled, execute, level, change, power_action, days } = {}) {
+      switch (action) {
+        case "health":
+          return (await getSystemHealth()).summary;
+        case "app_usage":
+          return appTracker.report(days).summary;
+        case "startup_list":
+          return (await listStartupApps()).summary;
+        case "startup_toggle":
+          return setStartupApp(name, Boolean(enabled));
+        case "clean_temp":
+          return scanTempFiles({ execute: Boolean(execute) });
+        case "close_app":
+          return closeApp(name);
+        case "brightness":
+          return setBrightness({ level, change });
+        case "lock":
+          await hands.ask("lock");
+          return "Computador bloqueado.";
+        case "power":
+          return runPower(power_action);
+        default:
+          throw new Error(`Ação pc_care desconhecida: ${action}`);
+      }
+    },
+    async clipboard({ action, text } = {}) {
+      return action === "write" ? writeClipboardSafe(text) : readClipboardSafe(secrets());
+    },
+    async files({ action, query, folder, index_or_path } = {}) {
+      return action === "open" ? openUserFile(index_or_path) : findUserFiles({ query, folder, folders });
+    },
+    async read_screen({ question, monitor } = {}) {
+      return readScreenPrivately({
+        hands,
+        question,
+        monitor,
+        ollamaUrl: settings.get("integrations.ollamaUrl"),
+        visionModel: settings.get("integrations.ollamaVisionModel"),
+      });
+    },
+    async hud({ core, accent, vision } = {}) {
+      const changes = [];
+      if (core && ["eclipse", "neural", "sentinel"].includes(core)) {
+        settings.set("visual.core", core);
+        changes.push(`visual ${core}`);
+      }
+      if (accent) {
+        settings.set("visual.accent", accent);
+        changes.push(`tema ${accent}`);
+      }
+      if (typeof vision === "boolean") {
+        if (vision && mode !== "panel") setMode("panel", { focus: true });
+        ui({ type: "vision", enabled: vision });
+        changes.push(vision ? "modo visão ativado" : "modo visão desativado");
+      }
+      return changes.length ? `Pronto: ${changes.join(", ")}.` : "Nenhuma alteração visual feita.";
+    },
+  };
+
+  const localApi = new LocalApi({
+    handlers: toolHandlers,
+    onPilotEvent: (ev) => pilotOverlay.push(ev),
+  });
+  await localApi.start();
+
+  const backend = new Backend({
+    settings,
+    resources: RESOURCES,
+    dataDir,
+    node: process.execPath,
+    pairingFile,
+    folders,
+    apiUrl: localApi.url,
+    apiToken: localApi.token,
+    memorySection: () => memoryStore.asPromptSection(secrets()),
+  });
+  const client = new OpenCodeClient({
+    connect: () => backend.start(),
+    directory: backend.agentDir,
+    agent: "midnight",
+  });
+
+  quick = new QuickActions({
     hands,
     wakeWord: () => settings.get("wake.word"),
     async browse(url) {
       const { ok } = hub.browsers.length ? await hub.send("open", { url, read: false }) : { ok: false };
       if (!ok) await shell.openExternal(url);
     },
+    services: {
+      routines,
+      weather: toolHandlers.weather,
+      news: toolHandlers.news,
+      brief: toolHandlers.morning_brief,
+      remind: toolHandlers.reminders,
+      memory: toolHandlers.memory,
+      brightness: (args) => toolHandlers.pc_care({ action: "brightness", ...args }),
+      health: () => toolHandlers.pc_care({ action: "health" }),
+      readScreen: toolHandlers.read_screen,
+      hud: toolHandlers.hud,
+      voiceId: (action) => {
+        if (action === "forget") {
+          voiceId.forget();
+          settings.set("voiceId.enabled", false);
+          ui({ type: "voice-id", status: voiceId.status() });
+          return "Sua assinatura vocal foi apagada.";
+        }
+        setMode("panel", { focus: true });
+        ui({ type: "open-settings", tab: "safety" });
+        return "Abri a tela de segurança para cadastrar sua voz em 3 frases curtas.";
+      },
+    },
   });
   void quick.prepare();
 
   const speechDetector = () => createSpeechDetector({ modelsDir });
-  const assistant = new Assistant({
+  assistant = new Assistant({
     client,
     speech,
     store,
     quick,
-    cancelBrowser: () => hub.cancelAll("Interrompido pelo usuário."),
+    voiceId,
+    audit,
+    getSecrets: secrets,
+    analyzeVision: (frameBase64, question) => analyzeWebcamFrame({ frameBase64, question, settings }),
+    cancelBrowser: () => {
+      pilotOverlay.hide();
+      hub.cancelAll("Interrompido pelo usuário.");
+    },
     startTurn: ({ preroll }) => createTurn(settings, { preroll, createSpeechDetector: speechDetector }),
   });
   assistant.on("ui", ui);
-  // The panel must not cover the window the agent is working on.
   assistant.on("needs-screen", () => {
     if (mode === "panel" && window.isVisible()) setMode("orb");
   });
+
+  // ---- Proactive Schedulers (Reminders, Morning Brief, Telegram, AppTracker) ----
+
+  const telegram = new TelegramBridge({
+    async onMessage(text) {
+      const req = assistant.quickEnabled ? quick.understand(text) : null;
+      if (req) {
+        const quickReply = await quick.run(req).catch(() => null);
+        if (quickReply) return quickReply;
+      }
+      await assistant.send(text, { spoken: false });
+      return "Pedido recebido no seu PC pelo Midnight APX.";
+    },
+  });
+  telegram.on("status", ({ online }) => ui({ type: "telegram", online }));
+
+  reminders.on("due", (item) => {
+    const line = `Lembrete: ${item.text}`;
+    ui({ type: "message", id: `rem-${item.id}`, role: "assistant", text: line });
+    ui({ type: "caption", text: line });
+    speech.say(line);
+    void telegram.broadcast(`⏰ ${line}`);
+  });
+  reminders.on("change", (list) => ui({ type: "reminders", list }));
+  memoryStore.on("change", (list) => {
+    backend.writeConfig();
+    ui({ type: "memories", list });
+  });
+  routines.on("change", (list) => ui({ type: "routines", list }));
+
+  reminders.start();
+  appTracker.start();
+
+  // Optional daily auto-brief scheduler
+  const briefTimer = setInterval(async () => {
+    const target = settings.get("brief.time");
+    if (!target) return;
+    const now = new Date();
+    const hhmm = `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
+    const today = now.toISOString().slice(0, 10);
+    if (hhmm !== target || store.get("briefSent") === today) return;
+    store.set("briefSent", today);
+    try {
+      const summary = await toolHandlers.morning_brief({});
+      ui({ type: "message", id: `brief-${today}`, role: "assistant", text: summary });
+      speech.say(summary);
+      void telegram.broadcast(`☀️ ${summary}`);
+    } catch {}
+  }, 30_000);
+  briefTimer.unref?.();
 
   const stopTelemetry = startTelemetry({
     isVisible: () => mode === "panel" && window.isVisible(),
@@ -277,7 +575,6 @@ async function start() {
   const updater = new Updater(electronUpdater.autoUpdater);
   updater.on("change", (update) => ui({ type: "update", update }));
   if (app.isPackaged) {
-    // The installer of the last update stays there, and may still be closing.
     const { name } = JSON.parse(readFileSync(path.join(ROOT, "package.json"), "utf8"));
     const pending = path.join(process.env.LOCALAPPDATA, `${name}-updater`, "pending");
     fs.rm(pending, { recursive: true, force: true, maxRetries: 5, retryDelay: 1000 }).catch(() => {});
@@ -304,7 +601,6 @@ async function start() {
   updater.watch({
     isEnabled: () => settings.get("update.auto"),
     isQuiet: () =>
-      // Trying again by itself could restart the app forever.
       updater.status.version !== store.get("updateFailed") &&
       ["idle", "offline"].includes(assistant.state) &&
       !assistant.busy &&
@@ -318,8 +614,15 @@ async function start() {
   let models = { options: [], current: "", problem: missingForAI(settings) };
   let connecting = Promise.resolve();
 
+  const inferenceMode = () => {
+    const provider = settings.get("ai.provider");
+    if (provider === "ollama") return "local";
+    if (settings.get("ai.fallbackOllama") || provider === "omniroute") return "hybrid";
+    return "cloud";
+  };
+
   function publishModels(next) {
-    models = next;
+    models = { ...next, mode: inferenceMode() };
     ui({ type: "models", ...models });
     return models;
   }
@@ -342,7 +645,6 @@ async function start() {
     return publishModels({ options, current, problem });
   }
 
-  // The key reaches OpenCode through its environment, so a new one needs a restart.
   function connectAI() {
     connecting = connecting.then(async () => {
       publishModels({ options: [], current: "", problem: null, loading: true });
@@ -354,6 +656,18 @@ async function start() {
         await client.reconnect();
         return await listModels(allowed);
       } catch (err) {
+        // Automatic Ollama Local Fallback (OpenUltron pattern)
+        if (settings.get("ai.fallbackOllama") && settings.get("ai.provider") !== "ollama") {
+          try {
+            const ollamaUrl = settings.get("integrations.ollamaUrl") || "http://127.0.0.1:11434";
+            const probe = await fetch(`${ollamaUrl.replace(/\/+$/, "")}/api/tags`, { signal: AbortSignal.timeout(3000) });
+            if (probe.ok) {
+              report(`Provedor na nuvem indisponível (${err.message}). Alternando automaticamente para Ollama local.`);
+              settings.set("ai.provider", "ollama");
+              return models;
+            }
+          } catch {}
+        }
         return publishModels({ options: [], current: "", problem: err.message });
       }
     });
@@ -401,14 +715,24 @@ async function start() {
     assistant.confirmWake = settings.get("wake.confirm");
     assistant.followUp = settings.get("listen.followUp");
     assistant.fillers = settings.get("tts.fillers");
-    // With "ask first", nothing can happen without a question.
-    assistant.quickEnabled = settings.get("ai.quick") && settings.get("ai.autonomy") === "full";
+    assistant.autonomy = settings.get("ai.autonomy");
+    assistant.voiceIdEnabled = settings.get("voiceId.enabled");
+    assistant.voiceIdThreshold = settings.get("voiceId.threshold");
+    // Quick actions run in both "full" and "smart" (risky ones confirm in "smart").
+    assistant.quickEnabled = settings.get("ai.quick") && settings.get("ai.autonomy") !== "ask";
     speech.muted = !settings.get("tts.enabled");
     updater.installOnQuit = settings.get("update.auto");
+    pilotOverlay.enabled = settings.get("safety.pilotOverlay");
+    const acc = settings.get("visual.accent");
+    pilotOverlay.accent = ACCENT_HEX[acc] ?? (acc.startsWith("#") ? acc : "#ff3b3b");
+    void hands.send("config", { guardPasswords: settings.get("safety.guardPasswords") }).catch(() => {});
+    telegram.configure({
+      token: settings.key("telegram") ?? "",
+      allowedChatIds: settings.get("integrations.telegramChats"),
+    });
     applyOnTop();
   }
 
-  mkdirSync(dataDir, { recursive: true });
   loadWakeWord();
   applySimple();
   registerShortcuts();
@@ -422,7 +746,7 @@ async function start() {
       store.set("orb", null);
       if (mode === "orb") setMode("orb");
     }
-    if (["user.name", "ai.autonomy", "ai.instructions"].includes(name)) backend.writeConfig();
+    if (["user.name", "user.city", "ai.autonomy", "ai.adhd", "ai.instructions"].includes(name)) backend.writeConfig();
     if (name === `ai.${provider}.model`) void useModel(value).then(() => publishModels({ ...models, current: value }));
     if (name === "ai.effort") void useModel(models.current);
     if (["ai.provider", `key.${provider}`, `ai.${provider}.baseURL`].includes(name)) void connectAI();
@@ -464,7 +788,6 @@ async function start() {
     return `${parts.join("")}.`;
   }
 
-  // Someone who only has one key should be able to talk right after typing it.
   function shareKey(id) {
     const provider = findProvider(STT_PROVIDERS, settings.get("stt.provider"));
     if (provider.keyOptional || settings.key(provider.key)) return;
@@ -496,7 +819,6 @@ async function start() {
       return;
     }
     installing.step++;
-    // The panel would cover the steps.
     setMode("orb");
     const place = installing.total > 1 ? ` (${installing.step} de ${installing.total})` : "";
     ui({ type: "caption", text: `Adicione a extensão no ${browser.name}${place}` });
@@ -548,7 +870,7 @@ async function start() {
     values: settings.values(),
     keys: settings.savedKeys(),
     catalog,
-    models,
+    models: { ...models, mode: inferenceMode() },
     needsSetup: Boolean(missingForAI(settings)),
     extensionDir,
     startsWithWindows: app.getLoginItemSettings(loginItem()).openAtLogin,
@@ -556,6 +878,12 @@ async function start() {
     update: updater.status,
     updated,
     permissions: assistant.permissions,
+    reminders: reminders.active(),
+    memories: memoryStore.list(),
+    routines: routines.list(),
+    voiceId: voiceId.status(),
+    appUsage: appTracker.report(1).apps,
+    telegramOnline: telegram.active,
     problems,
   });
 
@@ -565,13 +893,17 @@ async function start() {
         shownInitially = true;
         const collapsed = process.argv.includes("--hidden") || settings.get("window.start") === "orb";
         const view = updated ? updating.view : collapsed && !missingForAI(settings) ? "orb" : "panel";
-        // After an update it comes back the way it was.
         if (view !== "hidden") setMode(view, { focus: view === "panel" });
         void client.run();
       }
       return snapshot();
     },
-    send: (text) => assistant.send(String(text)),
+    send: (arg) => {
+      if (arg && typeof arg === "object") {
+        return assistant.send(String(arg.text ?? ""), { spoken: Boolean(arg.spoken), frame: arg.frame ?? null });
+      }
+      return assistant.send(String(arg));
+    },
     talk: () => assistant.toggleTalk(),
     stop: () => assistant.stop(),
     "new-conversation": () => assistant.newConversation(),
@@ -590,10 +922,11 @@ async function start() {
 
     set: ({ name, value }) => settings.set(String(name), value),
     "set-key": ({ id, value }) => {
-      const known = [...catalog.ai, ...catalog.stt, ...catalog.tts].some((provider) => provider.key === id);
+      const known =
+        EXTRA_KEYS.has(id) || [...catalog.ai, ...catalog.stt, ...catalog.tts].some((provider) => provider.key === id);
       if (!known) throw new Error("Provedor desconhecido.");
       settings.setKey(id, String(value));
-      if (value) shareKey(id);
+      if (value && !EXTRA_KEYS.has(id)) shareKey(id);
     },
     "connect-ai": () => connectAI(),
     voices: () => listVoices(settings),
@@ -625,6 +958,53 @@ async function start() {
       const page = [...AI_PROVIDERS, ...STT_PROVIDERS, ...TTS_PROVIDERS].find((provider) => provider.id === id)?.keyPage;
       if (page) return shell.openExternal(page);
     },
+
+    // ---- OpenUltron Ported IPC Requests ----
+    brief: async () => {
+      const text = await toolHandlers.morning_brief({});
+      ui({ type: "message", id: `brief-${Date.now()}`, role: "assistant", text });
+      speech.say(text);
+      return text;
+    },
+    health: async () => ({
+      health: await getSystemHealth(),
+      appUsage: appTracker.report(1).apps,
+    }),
+    reminders: (arg = {}) => {
+      if (arg.action === "create") reminders.create({ text: arg.text, when: arg.when });
+      else if (arg.action === "cancel") reminders.cancel(arg.id);
+      return reminders.active();
+    },
+    memory: (arg = {}) => {
+      if (arg.action === "save") memoryStore.remember(arg.fact, secrets());
+      else if (arg.action === "forget") memoryStore.forget(arg.query);
+      else if (arg.action === "clear") memoryStore.clear();
+      return memoryStore.list();
+    },
+    routines: (arg = {}) => {
+      if (arg.action === "create") routines.create(arg.trigger, arg.steps, (phrase) => quick.understand(phrase));
+      else if (arg.action === "delete") routines.remove(arg.trigger);
+      else if (arg.action === "run") return toolHandlers.routines(arg);
+      return routines.list();
+    },
+    audit: (arg = {}) => {
+      if (arg.action === "clear") audit.clear();
+      return audit.recent(arg.limit ?? 60);
+    },
+    "voice-id-status": () => voiceId.status(),
+    "voice-id-enroll": async ({ clips }) => {
+      const buffers = (clips ?? []).map((c) => Buffer.from(c));
+      const status = await voiceId.enroll(buffers, (msg) => ui({ type: "voice-id-progress", message: msg }));
+      settings.set("voiceId.enabled", true);
+      ui({ type: "voice-id", status });
+      return status;
+    },
+    "voice-id-forget": () => {
+      const status = voiceId.forget();
+      settings.set("voiceId.enabled", false);
+      ui({ type: "voice-id", status });
+      return status;
+    },
   };
 
   const trusted = (event) => event.senderFrame?.origin === ORIGIN;
@@ -644,6 +1024,7 @@ async function start() {
   const trayMenu = Menu.buildFromTemplate([
     { label: "Abrir painel", click: () => setMode("panel", { focus: true }) },
     { label: "Falar", click: actions.talk },
+    { label: "Resumo do dia", click: () => void requests.brief() },
     { label: "Parar tudo", click: actions.stop },
     {
       label: "Configurações",
@@ -662,8 +1043,14 @@ async function start() {
   app.on("second-instance", () => setMode("panel", { focus: true }));
   app.on("window-all-closed", () => app.quit());
   app.on("will-quit", () => {
+    clearInterval(briefTimer);
     globalShortcut.unregisterAll();
     stopTelemetry();
+    reminders.stop();
+    appTracker.stop();
+    telegram.stop();
+    localApi.close();
+    pilotOverlay.close();
     updater.close();
     client.close();
     hub.close();

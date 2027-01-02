@@ -22,6 +22,7 @@ execFileSync(
     "/r:System.Web.Extensions.dll",
     "/r:Microsoft.CSharp.dll",
     "/r:System.Windows.Forms.dll",
+    "/r:System.Drawing.dll",
     // Media controls of Windows 10 and later.
     "/r:System.Runtime.dll",
     ...["Foundation", "Media"].map((name) => `/r:${path.join(process.env.SystemRoot, "System32", "WinMetadata", `Windows.${name}.winmd`)}`),

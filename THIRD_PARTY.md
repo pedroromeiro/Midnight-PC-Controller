@@ -11,5 +11,7 @@
 | [electron-updater](https://github.com/electron-userland/electron-builder) | MIT | Atualização |
 | [ws](https://github.com/websockets/ws) | MIT | Comunicação com o navegador |
 | [Saira](https://github.com/Omnibus-Type/Saira) | SIL OFL 1.1 | Fonte |
+| [OpenUltron](https://github.com/codeWithNitish01/OpenUltron) (baseado em [OpenJarvis](https://github.com/open-jarvis/OpenJarvis)) | Apache 2.0 | Neural Orb WebGL2, OKLCH, WinRT OCR, segurança/redação, Pilot overlays, rotinas, Voice ID e ferramentas diárias |
+| [WeSpeaker ResNet34-LM](https://github.com/wenet-e2e/wespeaker) | CC BY 4.0 | Modelo opcional de Voice ID baixado sob demanda |
 
 Os textos completos estão na pasta `licenses`. Os do Electron e do Chromium ficam ao lado do programa instalado.

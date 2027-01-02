@@ -8,8 +8,14 @@ const oneOf = (...options) => (value) => options.includes(value);
 const between = (min, max) => (value) => Number.isFinite(value) && value >= min && value <= max;
 const shortcut = (value) => value === "" || /^((Control|Alt|Shift|Super)\+)+([A-Z0-9]|F\d{1,2}|Space)$/.test(value);
 
+const hexOrPreset = (value) =>
+  typeof value === "string" &&
+  (["midnight", "ultron", "neon", "arc", "crimson", "gold", "emerald", "violet"].includes(value) ||
+    /^#[0-9a-f]{6}$/i.test(value));
+
 const FIELDS = {
   "user.name": ["", (value) => text(60)(value) && !/\p{C}/u.test(value)],
+  "user.city": ["", (value) => text(80)(value) && !/\p{C}/u.test(value)],
   "wake.enabled": [true, bool],
   "wake.word": ["Midnight", isWakeWord],
   "wake.sensitivity": ["normal", oneOf("low", "normal", "high")],
@@ -22,9 +28,11 @@ const FIELDS = {
   "stt.provider": ["gemini-live", text(40)],
   "stt.language": ["pt-BR", text(20)],
   "ai.provider": ["apx", text(40)],
-  "ai.autonomy": ["full", oneOf("full", "ask")],
+  "ai.autonomy": ["full", oneOf("full", "smart", "ask")],
   "ai.effort": ["fast", oneOf("fast", "default", "deep")],
   "ai.quick": [true, bool],
+  "ai.adhd": [false, bool],
+  "ai.fallbackOllama": [false, bool],
   "ai.instructions": ["", text(4000)],
   "tts.enabled": [true, bool],
   "tts.provider": ["windows", text(40)],
@@ -32,6 +40,21 @@ const FIELDS = {
   "tts.volume": [1, between(0, 1)],
   "tts.output": ["", text(300)],
   "tts.fillers": [true, bool],
+  "tts.metallic": [false, bool],
+  "voiceId.enabled": [false, bool],
+  "voiceId.threshold": [0.35, between(0.15, 0.7)],
+  "safety.guardPasswords": [true, bool],
+  "safety.pilotOverlay": [true, bool],
+  "visual.core": ["eclipse", oneOf("eclipse", "neural", "sentinel")],
+  "visual.accent": ["midnight", hexOrPreset],
+  "visual.glow": [true, bool],
+  "visual.grid": [false, bool],
+  "visual.pulse": [true, bool],
+  "brief.time": ["", (v) => v === "" || /^([01]\d|2[0-3]):[0-5]\d$/.test(v)],
+  "integrations.gmailEmail": ["", text(120)],
+  "integrations.telegramChats": ["", text(200)],
+  "integrations.ollamaUrl": ["http://127.0.0.1:11434", text(200)],
+  "integrations.ollamaVisionModel": ["qwen3.5:2b", text(100)],
   "window.start": ["panel", oneOf("panel", "orb")],
   "window.corner": ["right", oneOf("left", "right")],
   "window.onTop": [true, bool],

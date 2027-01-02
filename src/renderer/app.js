@@ -1,6 +1,8 @@
+import { resolveAccent } from "./accent.js";
 import { Player, openMicrophone, readLevel } from "./audio.js";
-import { startEclipse } from "./eclipse.js";
+import { startCore } from "./core.js";
 import { Preferences } from "./settings.js";
+import { VisionController } from "./vision.js";
 
 const { midnight } = window;
 const $ = (id) => document.getElementById(id);
@@ -13,6 +15,22 @@ const STATES = {
   acting: "Agindo",
   speaking: "Falando",
 };
+const CORE_CYCLE = ["eclipse", "neural", "sentinel"];
+const SLASH_COMMANDS = [
+  { cmd: "/briefing", desc: "Resumo do dia (clima, notícias, lembretes, agenda)", send: "resumo do dia" },
+  { cmd: "/clima", desc: "Previsão do tempo atual", send: "como está o tempo" },
+  { cmd: "/noticias", desc: "Principais manchetes de hoje", send: "quais as notícias de hoje" },
+  { cmd: "/saude", desc: "Saúde do PC (0-100) e uso de memória", send: "saúde do pc" },
+  { cmd: "/tela", desc: "Ler a tela localmente (100% privado)", send: "o que tem na minha tela" },
+  { cmd: "/lembretes", desc: "Listar lembretes ativos", send: "quais meus lembretes" },
+  { cmd: "/memoria", desc: "Ver fatos salvos na memória", send: "o que você lembra sobre mim" },
+  { cmd: "/rotinas", desc: "Listar rotinas por voz", send: "quais minhas rotinas" },
+  { cmd: "/visao", desc: "Alternar modo visão pela webcam", run: () => void vision.toggle() },
+  { cmd: "/neural", desc: "Ativar núcleo Neural Orb WebGL2", run: () => request("set", { name: "visual.core", value: "neural" }) },
+  { cmd: "/sentinel", desc: "Ativar holograma humanoide Sentinel", run: () => request("set", { name: "visual.core", value: "sentinel" }) },
+  { cmd: "/eclipse", desc: "Voltar para o núcleo Eclipse clássico", run: () => request("set", { name: "visual.core", value: "eclipse" }) },
+];
+
 const MAX_ITEMS = 120;
 const PROBLEM_MS = 9000;
 const CAPTION_MS = 9000;
@@ -20,38 +38,83 @@ const BROWSER_WAIT_MS = 40000;
 const UPDATED_MS = 60000;
 
 let state = "offline";
+let busy = false;
 let microphone = null;
 let values = {};
 let problemTimer = null;
 let captionTimer = null;
 let browsersTimer = null;
 let interactive = false;
+let slashIndex = 0;
 const drafts = new Map();
 
 const request = (name, argument) =>
   midnight.request(name, argument).catch((err) => showProblem(err.message.replace(/^.*?Error: /, "")));
 
 const player = new Player(() => request("drained"));
-const preferences = new Preferences({ readLevel: () => readLevel(microphone?.analyser) });
-const eclipse = startEclipse({
-  canvas: $("eclipse"),
-  dial: $("dial"),
+const preferences = new Preferences({
+  readLevel: () => readLevel(microphone?.analyser),
+  recordClip: recordVoiceClip,
+});
+const core = startCore({
+  eclipseCanvas: $("eclipse"),
+  neuralCanvas: $("neural"),
+  sentinelCanvas: $("sentinel"),
+  dialCanvas: $("dial"),
   readLevel: () => {
     if (state === "listening") return readLevel(microphone?.analyser);
     return readLevel(player.analyser);
   },
 });
 
+const vision = new VisionController({
+  container: $("vision-box"),
+  isBusy: () => busy || state === "speaking" || state === "thinking" || state === "acting",
+  onStop: () => request("stop"),
+  onAsk: (text, frame) => request("send", { text, frame }),
+});
+
+// Helper to record a 16 kHz mono Int16 PCM clip for local Voice ID enrollment
+async function recordVoiceClip(durationMs = 3600) {
+  const stream = await navigator.mediaDevices.getUserMedia({
+    audio: {
+      ...(values["listen.microphone"] ? { deviceId: { exact: values["listen.microphone"] } } : {}),
+      channelCount: 1,
+      echoCancellation: true,
+      noiseSuppression: true,
+    },
+  });
+  const ctx = new AudioContext({ sampleRate: 16000 });
+  await ctx.audioWorklet.addModule("microphone-worklet.js");
+  const source = ctx.createMediaStreamSource(stream);
+  const worklet = new AudioWorkletNode(ctx, "microphone", { numberOfOutputs: 0 });
+  const chunks = [];
+  worklet.port.onmessage = ({ data }) => chunks.push(new Uint8Array(data));
+  source.connect(worklet);
+  await new Promise((r) => setTimeout(r, durationMs));
+  for (const t of stream.getTracks()) t.stop();
+  await ctx.close();
+  const total = chunks.reduce((n, c) => n + c.byteLength, 0);
+  const out = new Uint8Array(total);
+  let off = 0;
+  for (const c of chunks) {
+    out.set(c, off);
+    off += c.byteLength;
+  }
+  return out;
+}
+
 // ---- Rendering ----
 
-function setState(next, busy = false) {
+function setState(next, nextBusy = false) {
   state = next;
+  busy = nextBusy;
   document.body.dataset.state = next;
   $("state").textContent = STATES[next];
   $("stop").hidden = !(busy || ["listening", "speaking"].includes(next));
   $("link-ai").dataset.online = next !== "offline";
   $("link-ai").querySelector("span").textContent = next === "offline" ? "conectando" : "conectado";
-  eclipse.setState(next);
+  core.setState(next);
 }
 
 function setMode({ mode, side, maximized }) {
@@ -59,7 +122,6 @@ function setMode({ mode, side, maximized }) {
   document.body.dataset.side = side;
   document.body.dataset.maximized = maximized;
   $("maximize").textContent = maximized ? "Restaurar" : "Maximizar";
-  // The window goes back to letting clicks through on every mode change.
   interactive = false;
 }
 
@@ -73,6 +135,7 @@ function showProblem(message) {
   clearTimeout(problemTimer);
   $("problem").textContent = message;
   $("problem").hidden = false;
+  core.pulseError();
   problemTimer = setTimeout(() => ($("problem").hidden = true), PROBLEM_MS);
 }
 
@@ -96,22 +159,39 @@ function showMessage({ id, role, text }) {
   $("messages").scrollTop = $("messages").scrollHeight;
 }
 
-function showAction({ id, label, status, ms, error }) {
+function showAction({ id, label, status, ms, error, preview, detail }) {
   let item = document.querySelector(`#actions [data-id="${CSS.escape(id)}"]`);
   if (!item) {
     if (!label) return;
     item = document.createElement("li");
     item.dataset.id = id;
-    item.append(document.createElement("span"), document.createElement("small"));
+    const row = document.createElement("div");
+    row.className = "act-row";
+    const span = document.createElement("span");
+    span.className = "act-label";
+    const time = document.createElement("small");
+    row.append(span, time);
+    const pre = document.createElement("pre");
+    pre.className = "act-detail";
+    pre.hidden = true;
+    item.append(row, pre);
+    item.addEventListener("click", () => {
+      if (pre.textContent) pre.hidden = !pre.hidden;
+    });
     append($("actions"), item);
   }
   item.dataset.status = status;
+  const row = item.firstElementChild;
+  const pre = item.lastElementChild;
   if (label) {
-    item.firstElementChild.textContent = label;
+    row.firstElementChild.textContent = preview ? `${label}` : label;
     setCaption(label, { hold: true });
   }
-  if (ms != null) item.lastElementChild.textContent = `${(ms / 1000).toFixed(1).replace(".", ",")} s`;
-  if (error) item.title = error;
+  if (ms != null) row.lastElementChild.textContent = ms < 1000 ? `${ms} ms` : `${(ms / 1000).toFixed(1).replace(".", ",")} s`;
+  if (detail || error) {
+    pre.textContent = [detail, error ? `Erro: ${error}` : ""].filter(Boolean).join("\n");
+    if (error) item.title = error;
+  }
 }
 
 function showPermissions(requests) {
@@ -119,8 +199,50 @@ function showPermissions(requests) {
   $("permission").hidden = !pending;
   if (!pending) return;
   $("permission").dataset.id = pending.id;
+  const risk = pending.risk || "medium";
+  const badge = $("permission-risk");
+  badge.dataset.risk = risk;
+  badge.textContent = pending.riskLabel || (risk === "high" ? "Alto" : risk === "medium" ? "Médio" : "Baixo");
   $("permission-text").textContent = pending.question;
-  $("permission-detail").textContent = pending.detail;
+  $("permission-detail").textContent = pending.detail || "";
+}
+
+function showReminders(list = []) {
+  const box = $("reminders-box");
+  const ul = $("reminders-list");
+  box.hidden = !list.length;
+  ul.replaceChildren(
+    ...list.slice(0, 5).map((item) => {
+      const li = document.createElement("li");
+      const time = new Date(item.dueAt).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
+      const text = document.createElement("span");
+      text.textContent = `${time} · ${item.text}`;
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.textContent = "✕";
+      btn.title = "Cancelar lembrete";
+      btn.addEventListener("click", () => request("reminders", { action: "cancel", id: item.id }));
+      li.append(text, btn);
+      return li;
+    }),
+  );
+}
+
+function showAppUsage(apps = []) {
+  const box = $("usage-box");
+  const ul = $("usage-list");
+  box.hidden = !apps.length;
+  ul.replaceChildren(
+    ...apps.slice(0, 4).map((app) => {
+      const li = document.createElement("li");
+      const name = document.createElement("span");
+      name.textContent = app.name;
+      const dur = document.createElement("small");
+      dur.textContent = app.formatted;
+      li.append(name, dur);
+      return li;
+    }),
+  );
 }
 
 function setGauge(id, value, text) {
@@ -130,8 +252,6 @@ function setGauge(id, value, text) {
   gauge.querySelector("meter").value = value;
 }
 
-// The extension takes a few seconds to find the app, and it cannot answer while
-// the browser is closed. Neither means that it is missing.
 function setBrowsers({ browsers, installed }) {
   clearTimeout(browsersTimer);
   const online = browsers.length > 0;
@@ -141,6 +261,13 @@ function setBrowsers({ browsers, installed }) {
   text.textContent = online ? names.join(", ") : installed ? "conectando" : "sem extensão";
   if (!online && installed) browsersTimer = setTimeout(() => (text.textContent = "desconectado"), BROWSER_WAIT_MS);
   $("chrome-help").hidden = online || installed;
+}
+
+function setTelegram(online) {
+  const li = $("link-telegram");
+  li.hidden = !online;
+  li.dataset.online = online;
+  li.querySelector("span").textContent = online ? "ativo" : "inativo";
 }
 
 function showUpdate({ step, version }) {
@@ -169,6 +296,20 @@ const handlers = {
     setBrowsers(m);
     preferences.browsersChanged(m.installed);
   },
+  telegram: (m) => setTelegram(m.online),
+  reminders: (m) => {
+    showReminders(m.list);
+    preferences.updateExtras({ reminders: m.list });
+  },
+  memories: (m) => preferences.updateExtras({ memories: m.list }),
+  routines: (m) => preferences.updateExtras({ routines: m.list }),
+  "voice-id": (m) => preferences.updateExtras({ voiceId: m.status }),
+  "voice-id-progress": (m) => preferences.voiceProgress(m.message),
+  vision: async (m) => {
+    if (m.enabled) await vision.open();
+    else vision.close();
+    setPressed($("vision-btn"), vision.isOpen);
+  },
   caption: (m) => setCaption(m.text, { hold: true }),
   problem: (m) => showProblem(m.message),
   permissions: (m) => showPermissions(m.requests),
@@ -176,6 +317,7 @@ const handlers = {
   speak: (m) => player.speak(m.text, m),
   silence: () => player.silence(),
   listening: () => {
+    core.pulseWake();
     if (values["listen.chimes"]) player.chime(true);
     setCaption("", { hold: true });
   },
@@ -194,6 +336,7 @@ const handlers = {
   },
   action: showAction,
   settled: () => {
+    core.pulseDone();
     for (const item of document.querySelectorAll('#actions [data-status="running"]')) item.dataset.status = "stopped";
   },
   ignored: () => setCaption(`Ignorei: a frase não começou com “${values["wake.word"]}”.`),
@@ -221,15 +364,84 @@ const handlers = {
     if (m.update.step === "ready" || m.update.step === "installing") showUpdate(m.update);
     preferences.showUpdate(m.update);
   },
-  "wake-heard": () => preferences.wakeHeard(),
+  "wake-heard": () => {
+    core.pulseWake();
+    preferences.wakeHeard();
+  },
   "open-settings": (m) => preferences.open(m.tab),
 };
 midnight.onMessage((message) => handlers[message.type]?.(message));
 
+// ---- Inline / Slash Command Menu ----
+
+function filteredSlash(raw) {
+  if (!raw.startsWith("/")) return [];
+  const q = raw.toLowerCase();
+  return SLASH_COMMANDS.filter((item) => item.cmd.startsWith(q) || item.desc.toLowerCase().includes(q.slice(1)));
+}
+
+function renderSlashMenu() {
+  const menu = $("slash-menu");
+  const matches = filteredSlash($("text").value.trim());
+  if (!matches.length) {
+    menu.hidden = true;
+    return;
+  }
+  slashIndex = Math.max(0, Math.min(slashIndex, matches.length - 1));
+  menu.hidden = false;
+  menu.replaceChildren(
+    ...matches.map((item, idx) => {
+      const li = document.createElement("li");
+      li.setAttribute("aria-selected", String(idx === slashIndex));
+      const b = document.createElement("b");
+      b.textContent = item.cmd;
+      const s = document.createElement("span");
+      s.textContent = item.desc;
+      li.append(b, s);
+      li.addEventListener("mousedown", (e) => {
+        e.preventDefault();
+        runSlash(item);
+      });
+      return li;
+    }),
+  );
+}
+
+function runSlash(item) {
+  $("text").value = "";
+  $("slash-menu").hidden = true;
+  if (item.run) item.run();
+  else if (item.send) request("send", item.send);
+}
+
+$("text").addEventListener("input", () => {
+  slashIndex = 0;
+  renderSlashMenu();
+});
+$("text").addEventListener("keydown", (event) => {
+  const menu = $("slash-menu");
+  if (menu.hidden) return;
+  const matches = filteredSlash($("text").value.trim());
+  if (event.key === "ArrowDown") {
+    event.preventDefault();
+    slashIndex = (slashIndex + 1) % matches.length;
+    renderSlashMenu();
+  } else if (event.key === "ArrowUp") {
+    event.preventDefault();
+    slashIndex = (slashIndex - 1 + matches.length) % matches.length;
+    renderSlashMenu();
+  } else if (event.key === "Enter" && matches.length) {
+    event.preventDefault();
+    runSlash(matches[slashIndex]);
+  } else if (event.key === "Escape") {
+    event.stopPropagation();
+    menu.hidden = true;
+  }
+});
+$("text").addEventListener("blur", () => setTimeout(() => ($("slash-menu").hidden = true), 120));
+
 // ---- Controls ----
 
-// The title bar moves the panel, its edges resize it, and in orb mode the button
-// moves the orb. Below this distance it is still a click.
 const DRAG_DISTANCE = 5;
 let press = null;
 let dragged = false;
@@ -275,6 +487,16 @@ $("new").addEventListener("click", () => request("new-conversation"));
 $("shrink").addEventListener("click", () => request("mode", "orb"));
 $("hide").addEventListener("click", () => request("hide"));
 $("gear").addEventListener("click", () => preferences.open());
+$("brief-btn").addEventListener("click", () => request("brief"));
+$("vision-btn").addEventListener("click", async () => {
+  const opened = await vision.toggle();
+  setPressed($("vision-btn"), opened);
+});
+$("look-btn").addEventListener("click", () => {
+  const idx = CORE_CYCLE.indexOf(values["visual.core"] || "eclipse");
+  const next = CORE_CYCLE[(idx + 1) % CORE_CYCLE.length];
+  request("set", { name: "visual.core", value: next });
+});
 $("chrome-help").querySelector("button").addEventListener("click", () => preferences.open("chrome"));
 $("update-help").querySelector("button").addEventListener("click", () => request("update"));
 $("problem").addEventListener("click", () => ($("problem").hidden = true));
@@ -283,6 +505,14 @@ $("compose").addEventListener("submit", (event) => {
   const text = $("text").value.trim();
   if (!text) return;
   $("text").value = "";
+  $("slash-menu").hidden = true;
+  if (vision.isOpen) {
+    const frame = vision.grabFrame();
+    if (frame) {
+      request("send", { text, frame });
+      return;
+    }
+  }
   request("send", text);
 });
 for (const [button, name] of [
@@ -295,22 +525,26 @@ $("permission-allow").addEventListener("click", () => answerPermission("once"));
 $("permission-deny").addEventListener("click", () => answerPermission("reject"));
 const answerPermission = (decision) => request("permission", { id: $("permission").dataset.id, decision });
 
-function showModels({ options, current, problem, loading }) {
+function showModels({ options, current, problem, loading, mode: infMode }) {
   const placeholder = loading ? "Buscando modelos" : problem ? "Configurar" : null;
   $("model").disabled = !options.length;
   $("model").title = problem ?? "";
   $("model").replaceChildren(
     ...(placeholder ? [new Option(placeholder, "")] : []),
-    ...options.map(({ id, name, vision }) => {
-      return new Option(vision ? name : `${name} (não vê a tela)`, id, false, id === current);
+    ...options.map(({ id, name, vision: hasVis }) => {
+      return new Option(hasVis ? name : `${name} (não vê a tela)`, id, false, id === current);
     }),
   );
+  if (infMode) {
+    const chip = $("mode-chip");
+    chip.dataset.kind = infMode;
+    chip.textContent = { local: "Local", hybrid: "Híbrido", cloud: "Nuvem" }[infMode] ?? "Nuvem";
+  }
 }
 $("model").addEventListener("change", () => {
   request("set", { name: `ai.${values["ai.provider"]}.model`, value: $("model").value });
 });
 
-// In orb mode the window lets clicks through, except over marked elements.
 document.addEventListener("mousemove", (event) => {
   if (document.body.dataset.mode !== "orb" || press) return;
   const over = Boolean(document.elementFromPoint(event.clientX, event.clientY)?.closest("[data-hit]"));
@@ -320,7 +554,7 @@ document.addEventListener("mousemove", (event) => {
 });
 
 document.addEventListener("keydown", (event) => {
-  if (event.key === "Escape" && !preferences.isOpen) request("mode", "orb");
+  if (event.key === "Escape" && !preferences.isOpen && $("slash-menu").hidden) request("mode", "orb");
 });
 
 function tickClock() {
@@ -339,9 +573,21 @@ function applySettings(next) {
   setPressed($("wake"), values["wake.enabled"]);
   setPressed($("voice"), values["tts.enabled"]);
   for (const place of document.querySelectorAll(".wake-word")) place.textContent = values["wake.word"];
-  $("talk").title = `Falar (${values["shortcut.talk"].replace("Control", "Ctrl")})`;
-  $("stop").title = `Parar tudo (${values["shortcut.stop"].replace("Control", "Ctrl")})`;
+  $("talk").title = `Falar (${(values["shortcut.talk"] || "").replace("Control", "Ctrl")})`;
+  $("stop").title = `Parar tudo (${(values["shortcut.stop"] || "").replace("Control", "Ctrl")})`;
   player.volume = values["tts.volume"];
+
+  // Visual theme, core, glow, grid, pulse
+  const accentHex = resolveAccent(values["visual.accent"]);
+  document.documentElement.style.setProperty("--acc", accentHex);
+  document.body.dataset.glow = String(values["visual.glow"] !== false);
+  document.body.dataset.grid = String(Boolean(values["visual.grid"]));
+  document.body.dataset.pulse = String(values["visual.pulse"] !== false);
+  const coreKind = values["visual.core"] || "eclipse";
+  core.setCore(coreKind);
+  core.setAccent(values["visual.accent"]);
+  $("look-btn").textContent = { eclipse: "Eclipse", neural: "Neural", sentinel: "Sentinel" }[coreKind] ?? "Visual";
+
   if (outputChanged) player.setOutput(values["tts.output"]).catch(() => showProblem("Essa saída de som não está disponível."));
   if (microphoneChanged) void startMicrophone();
 }
@@ -356,7 +602,6 @@ function startMicrophone() {
     const send = (block) => midnight.microphone(block);
     try {
       microphone = await openMicrophone(options, send).catch((err) => {
-        // The chosen device may be unplugged: use the default one meanwhile.
         if (!options.deviceId) throw err;
         showProblem("O microfone escolhido não está disponível. Estou usando o padrão do Windows.");
         return openMicrophone({ ...options, deviceId: "" }, send);
@@ -380,13 +625,23 @@ navigator.mediaDevices.addEventListener("devicechange", () => {
   devicesTimer = setTimeout(startMicrophone, 800);
 });
 
+// Periodically refresh app usage list while panel is visible
+setInterval(async () => {
+  if (document.body.dataset.mode !== "panel" || document.hidden) return;
+  const res = await midnight.request("health").catch(() => null);
+  if (res?.appUsage) showAppUsage(res.appUsage);
+}, 60_000);
+
 // ---- Start ----
 
 const initial = await request("ready");
 setMode(initial);
 setState(initial.state);
 setBrowsers(initial);
+setTelegram(initial.telegramOnline);
 showPermissions(initial.permissions);
+showReminders(initial.reminders);
+showAppUsage(initial.appUsage);
 preferences.load(initial);
 applySettings(initial.values);
 showModels(initial.models);
