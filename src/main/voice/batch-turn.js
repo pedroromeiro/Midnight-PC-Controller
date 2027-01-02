@@ -37,6 +37,7 @@ export class BatchTurn extends EventEmitter {
   #abort = new AbortController();
 
   heardWakeWord = false;
+  lastAudio = null;
 
   constructor({ transcribe, hasSpeech, preroll = [], wakeWord, pauseMs }) {
     super();
@@ -72,7 +73,9 @@ export class BatchTurn extends EventEmitter {
   async #send() {
     this.#working = true;
     this.emit("working");
-    const wav = toWav(this.#chunks);
+    const pcm = Buffer.concat(this.#chunks);
+    this.lastAudio = pcm;
+    const wav = toWav([pcm]);
     this.#chunks = [];
     this.#heard = false;
     this.#silence = 0;

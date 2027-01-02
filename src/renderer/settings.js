@@ -1,4 +1,8 @@
 // The settings window. Every change is saved as soon as it is made.
+// Upgraded with OpenUltron tabs: Aparência (Neural/Sentinel/OKLCH), Segurança & Voz ID,
+// Rotinas & Memória, and Integrações (Calendar, Gmail, Telegram, Ollama).
+
+import { ACCENT_PRESETS, readableAccent, resolveAccent } from "./accent.js";
 
 const { midnight } = window;
 
@@ -8,6 +12,10 @@ const TABS = {
   tts: "Voz",
   wake: "Ativação",
   listen: "Microfone",
+  appearance: "Aparência",
+  safety: "Segurança & Voz ID",
+  routines: "Rotinas & Memória",
+  integrations: "Integrações",
   window: "Geral",
   chrome: "Navegadores",
   update: "Update",
@@ -54,7 +62,7 @@ let nextId = 0;
 function row(label, control, hint) {
   const id = `field-${nextId++}`;
   const field = control.matches("input, select, textarea") ? control : control.querySelector("input, select, textarea, button");
-  field.id = id;
+  if (field) field.id = id;
   return el("div", { className: "row" }, el("label", { htmlFor: id }, label), control, hint ? el("p", {}, hint) : null);
 }
 
@@ -67,9 +75,11 @@ export class Preferences {
   #timers = [];
   #heard = 0;
   #drawUpdate = null;
+  #voiceStatusEl = null;
 
-  constructor({ readLevel }) {
+  constructor({ readLevel, recordClip }) {
     this.readLevel = readLevel;
+    this.recordClip = recordClip;
     document.getElementById("settings-close").addEventListener("click", () => this.#dialog.close());
     this.#dialog.addEventListener("close", () => this.#leave());
     document.getElementById("settings-tabs").append(
@@ -96,11 +106,18 @@ export class Preferences {
   update({ values, keys }) {
     const before = this.#shape();
     Object.assign(this.#data, { values, keys });
-    // Redraw only when other fields have to appear, to keep the focus.
     if (this.isOpen && this.#shape() !== before) this.#show(this.#tab);
   }
 
-  // ---- Structure ----
+  updateExtras(patch) {
+    if (!this.#data) return;
+    Object.assign(this.#data, patch);
+    if (this.isOpen && ["routines", "safety"].includes(this.#tab)) this.#show(this.#tab);
+  }
+
+  voiceProgress(message) {
+    if (this.#voiceStatusEl?.isConnected) this.#voiceStatusEl.textContent = message;
+  }
 
   #shape() {
     const { values, keys } = this.#data;
@@ -110,6 +127,7 @@ export class Preferences {
   #leave() {
     this.#timers.splice(0).forEach(clearInterval);
     this.#drawUpdate = null;
+    this.#voiceStatusEl = null;
     void midnight.request("test-wake", false);
   }
 
@@ -122,7 +140,10 @@ export class Preferences {
     }
     this.#page.replaceChildren(...this[`_${tab}`]());
     this.#page.scrollTop = 0;
-    if (message) this.#page.querySelector(".status").textContent = message;
+    if (message) {
+      const s = this.#page.querySelector(".status");
+      if (s) s.textContent = message;
+    }
   }
 
   #value(name) {
@@ -143,7 +164,7 @@ export class Preferences {
   // ---- Controls ----
 
   #toggle(name, label, hint) {
-    const input = el("input", { type: "checkbox", checked: this.#value(name), onchange: () => this.#save(name, input.checked) });
+    const input = el("input", { type: "checkbox", checked: Boolean(this.#value(name)), onchange: () => this.#save(name, input.checked) });
     return row(label, input, hint);
   }
 
@@ -170,7 +191,6 @@ export class Preferences {
     return row(label, el("div", { className: "pair" }, input, output), hint);
   }
 
-  // A list that also accepts an id the service did not list.
   #pick(name, label, options, { current, other, hint }) {
     const known = options.some(([value]) => value === current);
     const input = el("input", {
@@ -203,11 +223,12 @@ export class Preferences {
         type: "button",
         onclick: async () => {
           button.disabled = true;
-          status.textContent = busy;
+          if (status) status.textContent = busy;
           try {
-            status.textContent = (await action()) ?? "";
+            const msg = (await action()) ?? "";
+            if (status) status.textContent = msg;
           } catch (err) {
-            status.textContent = failure(err);
+            if (status) status.textContent = failure(err);
           }
           button.disabled = false;
         },
@@ -219,6 +240,31 @@ export class Preferences {
 
   #status() {
     return el("p", { className: "status", role: "status" });
+  }
+
+  #secretRow(keyId, label, placeholder, hint, status) {
+    const saved = this.#data.keys.includes(keyId);
+    const input = el("input", {
+      type: "password",
+      autocomplete: "off",
+      spellcheck: false,
+      placeholder: saved ? "Salvo criptografado. Cole outro para trocar" : placeholder,
+      onchange: async () => {
+        const value = input.value;
+        if (!value.trim()) return;
+        input.value = "";
+        try {
+          await midnight.request("set-key", { id: keyId, value });
+          if (status) status.textContent = "Salvo com segurança.";
+        } catch (err) {
+          if (status) status.textContent = failure(err);
+        }
+      },
+    });
+    const clear = saved
+      ? el("button", { type: "button", onclick: () => midnight.request("set-key", { id: keyId, value: "" }) }, "Apagar")
+      : null;
+    return row(label, el("div", { className: "pair" }, input, clear), hint);
   }
 
   #extensionNotice(...children) {
@@ -238,7 +284,6 @@ export class Preferences {
     ];
   }
 
-  // Provider, key and connection fields, the same for the three services.
   #service(kind, { status, onKey }) {
     const list = this.#data.catalog[kind];
     const provider = list.find(({ id }) => id === this.#value(`${kind}.provider`)) ?? list[0];
@@ -304,6 +349,14 @@ export class Preferences {
       placeholder: "Exemplo: Ana, chefe, senhor",
       onchange: () => this.#save("user.name", name.value.trim()),
     });
+    const city = el("input", {
+      type: "text",
+      maxLength: 80,
+      spellcheck: false,
+      value: this.#value("user.city"),
+      placeholder: "Exemplo: São Paulo, Curitiba",
+      onchange: () => this.#save("user.city", city.value.trim()),
+    });
     const instructions = el("textarea", {
       rows: 4,
       maxLength: 4000,
@@ -317,14 +370,16 @@ export class Preferences {
       status,
       ...this.#extensionNotice(el("button", { type: "button", onclick: () => this.#show("chrome") }, "Ver navegadores")),
       row("Seu nome", name, "Como ele deve chamar você."),
+      row("Sua cidade", city, "Usada para previsão do tempo e briefing matinal grátis (Open-Meteo)."),
       this.#choice(
         "ai.autonomy",
         "Autonomia",
         [
           ["full", "Agir sem perguntar"],
-          ["ask", "Pedir autorização antes de agir"],
+          ["smart", "Confirmar só ações arriscadas (estilo OpenUltron)"],
+          ["ask", "Pedir autorização antes de toda ação"],
         ],
-        "No primeiro modo, ele clica, digita e executa comandos sem confirmar nada.",
+        "No modo inteligente, ações seguras rodam na hora e ações de risco (enviar, apagar, comprar, desligar, fechar apps) pedem seu 'sim'.",
       ),
       this.#choice(
         "ai.effort",
@@ -334,12 +389,22 @@ export class Preferences {
           ["default", "Padrão do modelo"],
           ["deep", "Profundo"],
         ],
-        "Quanto ele pensa antes de cada ação. O rápido basta para o dia a dia. Nem todo modelo permite mudar.",
+        "Quanto ele pensa antes de cada ação.",
       ),
       this.#toggle(
         "ai.quick",
         "Atalhos sem IA",
-        "Hora, volume, música, abrir programas e sites são feitos na hora. O que ele não reconhecer vai para a IA. Só vale com a autonomia total.",
+        "Hora, volume, brilho, clima, notícias, briefing, lembretes, rotinas, música e abrir programas rodam na hora sem gastar IA.",
+      ),
+      this.#toggle(
+        "ai.adhd",
+        "Modo Foco (TDAH)",
+        "Respostas curtas (até 3 frases), resposta principal primeiro e um passo de cada vez em tarefas longas.",
+      ),
+      this.#toggle(
+        "ai.fallbackOllama",
+        "Fallback para Ollama local",
+        "Se a nuvem falhar ou ficar sem internet, alterna automaticamente para o Ollama rodando no seu PC.",
       ),
       row("Instruções", instructions, "Como você quer que ele se comporte."),
     ];
@@ -371,14 +436,9 @@ export class Preferences {
       const options = provider.models.map((id) => [id, id]);
       rows.push(this.#pick(name, "Modelo", options, { current: this.#value(name) || provider.models[0], other: "Outro modelo" }));
     }
-    return [
-      ...rows,
-      this.#choice("stt.language", "Idioma da fala", LANGUAGES),
-      el("div", { className: "actions" }, button, status),
-    ];
+    return [...rows, this.#choice("stt.language", "Idioma da fala", LANGUAGES), el("div", { className: "actions" }, button, status)];
   }
 
-  // Saving a key redraws the page, so the test runs on the new one.
   #retest(tab) {
     setTimeout(() => {
       if (this.isOpen && this.#tab === tab) this.retest?.();
@@ -404,6 +464,7 @@ export class Preferences {
       this.#range("tts.speed", "Velocidade", { min: 0.5, max: 2, step: 0.05, format: (v) => `${v.toFixed(2).replace(".", ",")}×` }),
       this.#range("tts.volume", "Volume", { min: 0, max: 1, step: 0.05, format: (v) => `${Math.round(v * 100)}%` }),
       this.#devices("tts.output", "Saída de som", "audiooutput", provider.id === "windows" ? "A voz do Windows sempre usa a saída padrão." : ""),
+      this.#toggle("tts.metallic", "Efeito metálico (DSP Ultron)", "Aplica filtro ressonante + graves + modulação em anel nas vozes PCM."),
       this.#toggle("tts.fillers", "Frases de espera", "Diz “um instante” quando a resposta demora."),
       el("div", { className: "actions" }, sample, status),
     ];
@@ -425,6 +486,288 @@ export class Preferences {
     }
     if (!slot.isConnected) return;
     slot.replaceChildren(this.#pick(name, "Voz", options, { current, other: "Outra voz (ID)" }));
+  }
+
+  _appearance() {
+    const currentAccent = this.#value("visual.accent") || "midnight";
+    const picker = el("input", {
+      type: "color",
+      value: resolveAccent(currentAccent),
+      onchange: () => this.#save("visual.accent", readableAccent(picker.value)),
+    });
+    const swatches = el(
+      "div",
+      { className: "swatches" },
+      ...ACCENT_PRESETS.map((preset) => {
+        const btn = el("button", {
+          type: "button",
+          className: "swatch",
+          title: preset.name,
+          "aria-pressed": String(currentAccent === preset.id),
+          onclick: async () => {
+            await this.#save("visual.accent", preset.id);
+            this.#show("appearance");
+          },
+        });
+        btn.style.background = preset.hex;
+        return btn;
+      }),
+      picker,
+    );
+
+    return [
+      this.#choice(
+        "visual.core",
+        "Núcleo visual",
+        [
+          ["eclipse", "Eclipse (clássico Midnight + relógio 24h)"],
+          ["neural", "Neural Orb (nuvem WebGL2 de partículas + sinapses)"],
+          ["sentinel", "Sentinel (holograma humanoide 3D)"],
+        ],
+        "Também pode trocar por voz dizendo “modo neural”, “modo sentinel” ou “modo eclipse”.",
+      ),
+      row("Cor de destaque", swatches, "8 temas prontos ou cor personalizada com contraste OKLCH garantido."),
+      this.#toggle("visual.glow", "Brilho ambiente no painel"),
+      this.#toggle("visual.grid", "Grade tática HUD de fundo"),
+      this.#toggle("visual.pulse", "Barra de pulso no topo", "Faixa luminosa de 3 px indicando pensamento e ações em tempo real."),
+      this.#toggle(
+        "safety.pilotOverlay",
+        "Overlay visual Pilot",
+        "Exibe o cursor neon com mira de alvo e a pílula de status no topo da tela durante automações (aperte Esc duas vezes ou mova o mouse para parar).",
+      ),
+    ];
+  }
+
+  _safety() {
+    const status = this.#status();
+    this.#voiceStatusEl = status;
+    const vid = this.#data.voiceId ?? { enrolled: false, phrases: [] };
+    const phrases = vid.phrases ?? [];
+    const recorded = [];
+    const phraseEls = phrases.map((p, i) => el("div", { className: "enroll-phrase" }, `${i + 1}. “${p}”`));
+
+    const enrollBtn = el(
+      "button",
+      {
+        type: "button",
+        onclick: async () => {
+          enrollBtn.disabled = true;
+          recorded.length = 0;
+          try {
+            for (let i = 0; i < phrases.length; i++) {
+              phraseEls.forEach((n, idx) => n.classList.toggle("active", idx === i));
+              status.textContent = `Gravando frase ${i + 1} de ${phrases.length} (3,6 s)... Leia em voz normal agora!`;
+              const clip = await this.recordClip(3600);
+              recorded.push(clip);
+              phraseEls[i].classList.remove("active");
+              phraseEls[i].classList.add("done");
+            }
+            status.textContent = "Processando assinatura vocal local (WeSpeaker ResNet34)...";
+            await midnight.request("voice-id-enroll", { clips: recorded });
+            status.textContent = "Voice ID cadastrado! O Midnight agora reconhece sua voz localmente.";
+          } catch (err) {
+            status.textContent = failure(err);
+          }
+          enrollBtn.disabled = false;
+        },
+      },
+      vid.enrolled ? "Regravar minha voz (3 frases)" : "Cadastrar minha voz (3 frases)",
+    );
+
+    const forgetBtn = vid.enrolled
+      ? this.#button("Esquecer minha voz", status, async () => {
+          await midnight.request("voice-id-forget");
+          return "Assinatura vocal apagada.";
+        }, "")
+      : null;
+
+    const auditList = el("ul", { className: "item-list" });
+    void midnight.request("audit", { limit: 25 }).then((rows) => {
+      if (!auditList.isConnected) return;
+      if (!rows?.length) {
+        auditList.replaceChildren(el("li", {}, el("span", {}, "Nenhuma ação registrada ainda.")));
+        return;
+      }
+      auditList.replaceChildren(
+        ...rows.map((r) =>
+          el(
+            "li",
+            {},
+            el("span", {}, `${r.label || r.tool}`),
+            el("small", {}, `${r.risk} · ${new Date(r.at).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}`),
+          ),
+        ),
+      );
+    });
+
+    return [
+      this.#toggle(
+        "safety.guardPasswords",
+        "Proteger senhas e telas sensíveis",
+        "Impede digitação em campos de senha/PIN/OTP/cartão e bloqueia capturas de tela quando houver senha visível.",
+      ),
+      el("h3", {}, "Voice ID (reconhecimento local da sua voz)"),
+      this.#toggle(
+        "voiceId.enabled",
+        "Responder apenas à minha voz",
+        "Usa o modelo local WeSpeaker ONNX (nunca envia áudio). Ignora TV e outras pessoas; confirmações arriscadas exigem verificação estrita.",
+      ),
+      this.#range(
+        "voiceId.threshold",
+        "Rigidez do Voice ID",
+        { min: 0.15, max: 0.7, step: 0.05, format: (v) => v.toFixed(2).replace(".", ",") },
+        "Quanto maior, mais parecido com a sua voz precisa ser (padrão 0,35).",
+      ),
+      el("div", { className: "enroll-card" }, ...phraseEls, el("div", { className: "actions" }, enrollBtn, forgetBtn), status),
+      el("h3", {}, "Auditoria de ações (segredos ocultados)"),
+      auditList,
+      el(
+        "div",
+        { className: "actions" },
+        this.#button("Limpar auditoria", status, async () => {
+          await midnight.request("audit", { action: "clear" });
+          this.#show("safety");
+          return "Registro limpo.";
+        }, ""),
+      ),
+    ];
+  }
+
+  _routines() {
+    const status = this.#status();
+    const trigIn = el("input", { type: "text", placeholder: "Ex: modo cinema" });
+    const stepsIn = el("input", { type: "text", placeholder: "Ex: volume 40 e abre a Netflix" });
+    const addRoutine = this.#button("Salvar rotina", status, async () => {
+      await midnight.request("routines", { action: "create", trigger: trigIn.value, steps: stepsIn.value });
+      trigIn.value = "";
+      stepsIn.value = "";
+      return "Rotina salva!";
+    }, "");
+
+    const routineItems = (this.#data.routines ?? []).map((r) =>
+      el(
+        "li",
+        {},
+        el("span", {}, `“${r.trigger}” → ${r.steps.join(" + ")}`),
+        el("button", { type: "button", onclick: () => midnight.request("routines", { action: "run", trigger: r.trigger }) }, "Rodar"),
+        el("button", { type: "button", onclick: () => midnight.request("routines", { action: "delete", trigger: r.trigger }) }, "Apagar"),
+      ),
+    );
+
+    const factIn = el("input", { type: "text", placeholder: "Ex: estaciono no andar 3" });
+    const addFact = this.#button("Salvar memória", status, async () => {
+      await midnight.request("memory", { action: "save", fact: factIn.value });
+      factIn.value = "";
+      return "Salvo na memória.";
+    }, "");
+
+    const memoryItems = (this.#data.memories ?? []).map((m) =>
+      el(
+        "li",
+        {},
+        el("span", {}, m.fact),
+        el("button", { type: "button", onclick: () => midnight.request("memory", { action: "forget", query: m.id }) }, "Esquecer"),
+      ),
+    );
+
+    const remText = el("input", { type: "text", placeholder: "Ex: beber água" });
+    const remWhen = el("input", { type: "text", placeholder: "Ex: em 20 minutos ou às 19:30" });
+    const addRem = this.#button("Criar lembrete", status, async () => {
+      await midnight.request("reminders", { action: "create", text: remText.value, when: remWhen.value });
+      remText.value = "";
+      remWhen.value = "";
+      return "Lembrete criado.";
+    }, "");
+
+    const remItems = (this.#data.reminders ?? []).map((r) =>
+      el(
+        "li",
+        {},
+        el("span", {}, `${new Date(r.dueAt).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })} · ${r.text}`),
+        el("button", { type: "button", onclick: () => midnight.request("reminders", { action: "cancel", id: r.id }) }, "Cancelar"),
+      ),
+    );
+
+    return [
+      el("h3", {}, "Rotinas por voz (instantâneas, sem IA)"),
+      row("Quando eu disser", trigIn),
+      row("Executar passos", el("div", { className: "pair" }, stepsIn, addRoutine)),
+      el("ul", { className: "item-list" }, ...(routineItems.length ? routineItems : [el("li", {}, el("span", {}, "Nenhuma rotina cadastrada."))])),
+      el("h3", {}, "Memória explícita (bloqueia senhas e cartões)"),
+      row("Novo fato", el("div", { className: "pair" }, factIn, addFact)),
+      el("ul", { className: "item-list" }, ...(memoryItems.length ? memoryItems : [el("li", {}, el("span", {}, "Nenhum fato salvo."))])),
+      el("h3", {}, "Lembretes e timers locais"),
+      row("Lembrar de", remText),
+      row("Quando", el("div", { className: "pair" }, remWhen, addRem)),
+      el("ul", { className: "item-list" }, ...(remItems.length ? remItems : [el("li", {}, el("span", {}, "Nenhum lembrete ativo."))])),
+      status,
+    ];
+  }
+
+  _integrations() {
+    const status = this.#status();
+    const briefTime = el("input", {
+      type: "time",
+      value: this.#value("brief.time"),
+      onchange: () => this.#save("brief.time", briefTime.value, status),
+    });
+    const gmailEmail = el("input", {
+      type: "text",
+      spellcheck: false,
+      value: this.#value("integrations.gmailEmail"),
+      placeholder: "seuemail@gmail.com",
+      onchange: () => this.#save("integrations.gmailEmail", gmailEmail.value.trim(), status),
+    });
+    const tgChats = el("input", {
+      type: "text",
+      spellcheck: false,
+      value: this.#value("integrations.telegramChats"),
+      placeholder: "Ex: 123456789 (separados por vírgula)",
+      onchange: () => this.#save("integrations.telegramChats", tgChats.value.trim(), status),
+    });
+    const ollamaUrl = el("input", {
+      type: "text",
+      spellcheck: false,
+      value: this.#value("integrations.ollamaUrl"),
+      placeholder: "http://127.0.0.1:11434",
+      onchange: () => this.#save("integrations.ollamaUrl", ollamaUrl.value.trim(), status),
+    });
+    const ollamaVis = el("input", {
+      type: "text",
+      spellcheck: false,
+      value: this.#value("integrations.ollamaVisionModel"),
+      placeholder: "qwen3.5:2b",
+      onchange: () => this.#save("integrations.ollamaVisionModel", ollamaVis.value.trim(), status),
+    });
+
+    return [
+      el("h3", {}, "Briefing matinal automático"),
+      row("Horário diário", briefTime, "Deixe vazio para desligar. Fala o resumo do dia e envia no Telegram se conectado."),
+      el("h3", {}, "Google Calendar (sem OAuth)"),
+      this.#secretRow(
+        "calendar",
+        "URL secreta iCal",
+        "https://calendar.google.com/calendar/ical/.../basic.ics",
+        "Em Configurações do Google Agenda → Integrar agenda → Endereço secreto no formato iCal.",
+        status,
+      ),
+      el("h3", {}, "Gmail (leitura + rascunho com confirmação)"),
+      row("E-mail do Gmail", gmailEmail),
+      this.#secretRow(
+        "gmail",
+        "Senha de App",
+        "xxxx xxxx xxxx xxxx",
+        "Use uma Senha de App da sua conta Google (nunca sua senha principal).",
+        status,
+      ),
+      el("h3", {}, "Telegram (controle remoto + avisos)"),
+      this.#secretRow("telegram", "Token do Bot", "123456789:AA...", "Crie com @BotFather no Telegram.", status),
+      row("Chat IDs permitidos", tgChats, "Apenas estes chats podem mandar comandos e receber lembretes."),
+      el("h3", {}, "Ollama local (visão privada da tela e fallback)"),
+      row("Endereço do Ollama", ollamaUrl),
+      row("Modelo de visão local", ollamaVis, "Usado em “o que tem na minha tela?” sem enviar capturas para a nuvem."),
+      status,
+    ];
   }
 
   _wake() {
@@ -681,7 +1024,6 @@ export class Preferences {
   }
 }
 
-// The list is empty until Windows finishes loading it.
 function windowsVoices() {
   const sorted = () =>
     speechSynthesis.getVoices().sort((a, b) => b.lang.startsWith("pt") - a.lang.startsWith("pt") || a.name.localeCompare(b.name));

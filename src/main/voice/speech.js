@@ -72,6 +72,7 @@ export class Speech extends EventEmitter {
   say(text) {
     const line = cleanForSpeech(text);
     if (this.muted || !/[\p{L}\p{N}]/u.test(line)) return;
+    this.emit("spoken", line);
     this.#queue.push(line);
     this.#update();
     void this.#work();

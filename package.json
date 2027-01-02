@@ -53,7 +53,8 @@
         "from": "mcp",
         "to": "mcp",
         "filter": [
-          "*.mjs"
+          "*.mjs",
+          "*.ps1"
         ]
       },
       {

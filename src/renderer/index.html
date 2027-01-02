@@ -4,19 +4,25 @@
     <meta charset="utf-8" />
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; connect-src 'self'"
+      content="default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; connect-src 'self'; media-src mediastream:"
     />
     <title>Midnight APX</title>
     <link rel="stylesheet" href="styles.css" />
   </head>
-  <body data-mode="panel" data-state="offline">
+  <body data-mode="panel" data-state="offline" data-core="eclipse" data-glow="true" data-grid="false" data-pulse="true">
+    <div id="pulse-bar" aria-hidden="true"></div>
+
     <header class="bar" id="bar">
       <h1>Midnight APX</h1>
       <div class="model">
         <label for="model">Modelo</label>
         <select id="model"></select>
+        <span id="mode-chip" class="mode-chip" data-kind="cloud" title="Modo de inferência">Nuvem</span>
       </div>
       <nav>
+        <button id="brief-btn" type="button" title="Ouvir resumo do dia (clima, notícias, lembretes e agenda)">Briefing</button>
+        <button id="vision-btn" type="button" aria-pressed="false" title="Ativar/desativar modo visão pela webcam">Visão</button>
+        <button id="look-btn" type="button" title="Alternar núcleo visual (Eclipse / Neural / Sentinel)">Visual</button>
         <button id="new" type="button">Nova conversa</button>
         <button id="wake" type="button" aria-pressed="true">Ouvir “<span class="wake-word">Midnight</span>”</button>
         <button id="voice" type="button" aria-pressed="true">Voz</button>
@@ -36,7 +42,7 @@
       <h2>Conversa</h2>
       <ol id="messages" tabindex="0"></ol>
       <p class="empty" id="messages-empty">
-        Diga “<span class="wake-word">Midnight</span>” e faça um pedido, como “abre o YouTube” ou “me lembra de beber água em uma hora”.
+        Diga “<span class="wake-word">Midnight</span>” e faça um pedido, ou digite <b>/</b> abaixo para comandos rápidos (clima, briefing, saúde do PC, lembretes, rotinas, visão).
       </p>
     </section>
 
@@ -44,32 +50,59 @@
       <div class="sky">
         <canvas id="dial" aria-hidden="true"></canvas>
         <canvas id="eclipse" aria-hidden="true"></canvas>
+        <canvas id="neural" aria-hidden="true" hidden></canvas>
+        <canvas id="sentinel" aria-hidden="true" hidden></canvas>
         <button id="talk" type="button" data-hit aria-label="Falar com o Midnight">
           <time id="clock"></time>
         </button>
       </div>
+
+      <div id="vision-box" hidden>
+        <div class="vision-frame">
+          <video id="vision-video" autoplay playsinline muted></video>
+          <span id="vision-palm-ring" hidden>✋ Segure para parar</span>
+          <button id="vision-close" type="button" title="Fechar câmera">✕</button>
+        </div>
+        <p id="vision-status">Câmera ativa</p>
+        <div class="vision-chips">
+          <button type="button" data-vision-prompt="O que é isso que estou mostrando?">O que é isso?</button>
+          <button type="button" data-vision-prompt="Traduza o texto visível nesta imagem para português.">Traduzir</button>
+          <button type="button" data-vision-prompt="Leia exatamente o texto que aparece na imagem.">Ler texto</button>
+          <button type="button" data-vision-prompt="Descreva em detalhes o que aparece na câmera.">Descrever</button>
+        </div>
+      </div>
+
       <div class="caption">
         <p id="state" role="status">Conectando</p>
         <p id="caption"></p>
         <div id="permission" data-hit hidden>
-          <p id="permission-text"></p>
+          <p class="perm-head"><span id="permission-risk" class="risk-badge">Médio</span> <span id="permission-text"></span></p>
           <p id="permission-detail" tabindex="0"></p>
           <button id="permission-allow" type="button">Permitir uma vez</button>
           <button id="permission-deny" type="button">Negar</button>
+          <small class="perm-hint">Você também pode dizer “sim” ou “não”</small>
         </div>
         <button id="stop" type="button" data-hit hidden>Parar</button>
       </div>
-      <form id="compose">
-        <input id="text" type="text" autocomplete="off" placeholder="Escreva um pedido" aria-label="Escreva um pedido" />
-        <button type="submit">Enviar</button>
-      </form>
+
+      <div class="compose-wrap">
+        <ul id="slash-menu" role="listbox" hidden></ul>
+        <form id="compose">
+          <input id="text" type="text" autocomplete="off" placeholder="Escreva um pedido ou digite / para comandos" aria-label="Escreva um pedido" />
+          <button type="submit">Enviar</button>
+        </form>
+      </div>
     </section>
 
     <aside class="side">
       <section class="log" aria-label="Ações">
         <h2>Ações</h2>
         <ol id="actions" tabindex="0"></ol>
-        <p class="empty" id="actions-empty">Tudo que o Midnight fizer no computador aparece aqui.</p>
+        <p class="empty" id="actions-empty">Tudo que o Midnight fizer no computador aparece aqui. Clique em uma ação para ver detalhes.</p>
+      </section>
+      <section id="reminders-box" aria-label="Lembretes" hidden>
+        <h2>Lembretes ativos</h2>
+        <ul id="reminders-list" class="mini-list"></ul>
       </section>
       <section aria-label="Conexões">
         <h2>Conexões</h2>
@@ -77,6 +110,7 @@
           <li id="link-ai">Inteligência<span></span></li>
           <li id="link-microphone">Microfone<span></span></li>
           <li id="link-chrome">Navegador<span></span></li>
+          <li id="link-telegram" hidden>Telegram<span></span></li>
         </ul>
         <div id="update-help" class="notice" hidden>
           <p></p>
@@ -95,6 +129,10 @@
           <div id="gauge-gpu" hidden><dt>Placa de vídeo</dt><dd></dd><meter min="0" max="100"></meter></div>
           <div id="gauge-battery" hidden><dt>Bateria</dt><dd></dd><meter min="0" max="100"></meter></div>
         </dl>
+        <div id="usage-box" hidden>
+          <h3>Uso hoje</h3>
+          <ul id="usage-list" class="mini-list"></ul>
+        </div>
       </section>
     </aside>
 

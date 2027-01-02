@@ -74,6 +74,27 @@ export const AI_PROVIDERS = [
     check: bearer("https://api.x.ai/v1/models"),
     prefer: /^grok-[\d.]+$/,
   },
+  {
+    id: "nvidia",
+    name: "NVIDIA NIM (grátis)",
+    keyPage: "https://build.nvidia.com",
+    baseURL: "https://integrate.api.nvidia.com/v1",
+    prefer: /nemotron|qwen/,
+  },
+  {
+    id: "ollama",
+    name: "Ollama (local / offline)",
+    baseURL: "http://127.0.0.1:11434/v1",
+    keyOptional: true,
+    prefer: /qwen|gemma|llama/,
+  },
+  {
+    id: "omniroute",
+    name: "OmniRoute (roteador grátis)",
+    baseURL: "http://127.0.0.1:20128/v1",
+    keyOptional: true,
+    prefer: /ultron-free|nemotron/,
+  },
   { id: "custom", name: "Outro, compatível com OpenAI", fields: ["baseURL"], keyOptional: true },
 ];
 
@@ -114,12 +135,12 @@ const EFFORTS = { fast: ["low", "minimal", "none"], deep: ["high"], default: [] 
 /** Reasoning level to ask for, among the ones the model has, or undefined to leave it alone. */
 export const pickEffort = (choice, efforts = []) => EFFORTS[choice]?.find((effort) => efforts.includes(effort));
 
-const HANDS = ["shell", "edit", "pc_*", "chrome_*"];
-const LOOKING = ["pc_read", "pc_look", "chrome_tabs", "chrome_read", "chrome_screenshot"];
+const HANDS = ["shell", "edit", "pc_*", "chrome_*", "assistant_gmail", "assistant_pc_care"];
+const LOOKING = ["pc_read", "pc_look", "pc_ocr", "chrome_tabs", "chrome_read", "chrome_screenshot"];
 // Made for programmers. Every tool the model has to consider makes it slower.
 const UNUSED = ["subagent", "skill", "glob", "grep"];
 
-export function openCodeConfig({ settings, node, resources, agentDir, pairingFile }) {
+export function openCodeConfig({ settings, node, resources, agentDir, pairingFile, apiUrl = "", apiToken = "" }) {
   const provider = findProvider(AI_PROVIDERS, settings.get("ai.provider"));
   const rules = (actions, effect) => actions.map((action) => ({ action, resource: "*", effect }));
   const vendor = (name) => path.join(resources, "vendor", name);
@@ -130,6 +151,8 @@ export function openCodeConfig({ settings, node, resources, agentDir, pairingFil
     environment: { ELECTRON_RUN_AS_NODE: "1", ...environment },
     codemode: false,
   });
+  const autonomy = settings.get("ai.autonomy");
+  const apiEnv = apiUrl ? { MIDNIGHT_API_URL: apiUrl, MIDNIGHT_API_TOKEN: apiToken } : {};
 
   return {
     $schema: "https://opencode.ai/config.json",
@@ -139,7 +162,7 @@ export function openCodeConfig({ settings, node, resources, agentDir, pairingFil
     instructions: [path.join(agentDir, "memory", "*.md"), path.join(agentDir, "instructions.md")],
     permissions: [
       ...rules(UNUSED, "deny"),
-      ...(settings.get("ai.autonomy") === "ask" ? [...rules(HANDS, "ask"), ...rules(LOOKING, "allow")] : []),
+      ...(autonomy === "ask" || autonomy === "smart" ? [...rules(HANDS, "ask"), ...rules(LOOKING, "allow")] : []),
     ],
     providers: {
       [provider.id]: {
@@ -160,8 +183,10 @@ export function openCodeConfig({ settings, node, resources, agentDir, pairingFil
         pc: local(script("pc-server.mjs", vendor("midnight-hands.exe"), vendor("open-computer-use.exe")), {
           OPEN_COMPUTER_USE_WINDOWS_ALLOW_APP_LAUNCH: "1",
           OPEN_COMPUTER_USE_ALLOW_GLOBAL_POINTER_FALLBACKS: "1",
+          ...apiEnv,
         }),
         chrome: { ...local(script("chrome-server.mjs"), { MIDNIGHT_PAIRING: pairingFile }), protocol: "legacy" },
+        ...(apiUrl ? { assistant: local(script("assistant-server.mjs"), apiEnv) } : {}),
       },
     },
   };

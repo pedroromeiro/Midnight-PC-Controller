@@ -10,6 +10,9 @@ using System.Collections;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
 using System.Globalization;
 using System.IO;
 using System.Linq;
@@ -59,14 +62,29 @@ class Item {
 static class Program {
   static readonly JavaScriptSerializer Json = new JavaScriptSerializer { MaxJsonLength = int.MaxValue };
   static readonly object Output = new object();
+  static StreamWriter stdoutWriter;
   static volatile bool cancelled;
+  static volatile string cancelReason;
+  public static volatile bool GuardPasswords = true;
+
+  public static void EmitEvent(string kind, Dictionary<string, object> data) {
+    if (stdoutWriter == null) return;
+    var payload = new Dictionary<string, object>(data);
+    payload["event"] = kind;
+    lock (Output) stdoutWriter.WriteLine(Json.Serialize(payload));
+  }
+
+  public static void Cancel(string reason) {
+    cancelReason = reason;
+    cancelled = true;
+  }
 
   [MTAThread]
   static void Main() {
     // Without it, coordinates are wrong on monitors with other scales.
     try { Native.SetProcessDpiAwarenessContext(new IntPtr(-4)); } catch (EntryPointNotFoundException) { }
     var input = new StreamReader(Console.OpenStandardInput(), new UTF8Encoding(false));
-    var output = new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false)) { AutoFlush = true };
+    var output = stdoutWriter = new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false)) { AutoFlush = true };
     var queue = new Queue<Dictionary<string, object>>();
     var worker = new Thread(() => {
       for (;;) {
@@ -77,6 +95,7 @@ static class Program {
         }
         if (request == null) return;
         cancelled = false;
+        cancelReason = null;
         var reply = Answer(request);
         reply["id"] = request.ContainsKey("id") ? request["id"] : null;
         lock (Output) output.WriteLine(Json.Serialize(reply));
@@ -91,7 +110,7 @@ static class Program {
       if (line.Trim().Length == 0) continue;
       var request = Json.Deserialize<Dictionary<string, object>>(line);
       if (Args.Text(request, "command") == "cancel") {
-        cancelled = true;
+        Cancel("Interrompido pelo usuário.");
         continue;
       }
       lock (queue) {
@@ -102,7 +121,7 @@ static class Program {
   }
 
   public static void CheckCancelled() {
-    if (cancelled) throw new Problem("Interrompido pelo usuário.");
+    if (cancelled) throw new Problem(string.IsNullOrEmpty(cancelReason) ? "Interrompido pelo usuário." : cancelReason);
   }
 
   static Dictionary<string, object> Answer(Dictionary<string, object> request) {
@@ -136,6 +155,20 @@ static class Program {
         return Audio.Volume(request);
       case "media":
         return Media.Run(Args.Text(request, "want"));
+      case "lock":
+        Native.LockWorkStation();
+        return "Bloqueado.";
+      case "foreground":
+        return Desktop.ForegroundInfo();
+      case "has_password":
+        return Reader.HasPassword(Desktop.Find(Args.Text(request, "app")));
+      case "capture":
+        return ScreenShot.Capture(request);
+      case "click_at":
+        return ScreenShot.ClickAt(request);
+      case "config":
+        if (request.ContainsKey("guardPasswords")) GuardPasswords = Args.Flag(request, "guardPasswords");
+        return new Dictionary<string, object> { { "guardPasswords", GuardPasswords } };
     }
     throw new Problem("Comando desconhecido.");
   }
@@ -367,6 +400,24 @@ static class Desktop {
       (window.Handle == active ? "* " : "  ") + window.Process + ": " + Args.Clip(window.Title, 90) +
       (Native.IsIconic(window.Handle) ? " (minimizada)" : ""));
     return string.Join("\n", lines);
+  }
+
+  /// <summary>Foreground process name + user idle milliseconds (never exposes window titles).</summary>
+  public static Dictionary<string, object> ForegroundInfo() {
+    var active = Native.GetForegroundWindow();
+    string process = "";
+    if (active != IntPtr.Zero) {
+      uint pid;
+      Native.GetWindowThreadProcessId(active, out pid);
+      pid = RealPid(active, pid);
+      process = ProcessName(pid);
+    }
+    var info = new Native.LASTINPUTINFO { cbSize = (uint)Marshal.SizeOf(typeof(Native.LASTINPUTINFO)) };
+    long idleMs = 0;
+    if (Native.GetLastInputInfo(ref info)) {
+      idleMs = unchecked((uint)Environment.TickCount - info.dwTime);
+    }
+    return new Dictionary<string, object> { { "process", process }, { "idleMs", idleMs } };
   }
 
   /// <summary>The window, after its menus and dialogs, which are on top of it.</summary>
@@ -710,6 +761,68 @@ static class Reader {
     return string.Join("\n", lines);
   }
 
+  static readonly Regex SecretFieldName = new Regex(@"\b(password|passcode|passwd|senha|palavra[- ]passe|pin|otp|cvv|cvc|card\s*number|n[uú]mero\s+do\s+cart[aã]o|c[oó]digo\s+de\s+seguran[cç]a)\b", RegexOptions.IgnoreCase);
+
+  public static bool IsPasswordElement(AutomationElement element, string fallbackName = "") {
+    if (element == null) return false;
+    try {
+      if (element.Current.IsPassword) return true;
+      var name = element.Current.Name ?? "";
+      if (SecretFieldName.IsMatch(name)) return true;
+      var help = element.Current.HelpText ?? "";
+      if (SecretFieldName.IsMatch(help)) return true;
+      var autoId = element.Current.AutomationId ?? "";
+      if (SecretFieldName.IsMatch(autoId)) return true;
+    } catch (ElementNotAvailableException) { } catch (COMException) { }
+    return !string.IsNullOrEmpty(fallbackName) && SecretFieldName.IsMatch(fallbackName);
+  }
+
+  /// <summary>True when any visible password control exists in the window.</summary>
+  public static bool HasPassword(Window window) {
+    if (window == null) return false;
+    var handles = Desktop.Surfaces(window);
+    var content = Desktop.ContentOf(window);
+    if (content != IntPtr.Zero && !handles.Contains(content)) handles.Add(content);
+    var cond = new PropertyCondition(AutomationElement.IsPasswordProperty, true);
+    foreach (var handle in handles) {
+      try {
+        var found = AutomationElement.FromHandle(handle).FindFirst(TreeScope.Descendants, cond);
+        if (found != null && !found.Current.IsOffscreen) return true;
+      } catch (ElementNotAvailableException) { } catch (COMException) { }
+    }
+    return false;
+  }
+
+  /// <summary>Visible clickable elements with screen bounding boxes (for numbered tags and target lock).</summary>
+  public static List<Dictionary<string, object>> ClickableBoxes(Window window, int max = 120) {
+    var items = WithoutRepeats(ScanAll(window));
+    var boxes = new List<Dictionary<string, object>>();
+    var winRect = Native.AreaOf(window.Handle);
+    var tag = 1;
+    foreach (var item in items) {
+      if (tag > max) break;
+      if (item.Hidden || item.Disabled || item.Type == ControlType.Text) continue;
+      try {
+        var rect = item.Element.Current.BoundingRectangle;
+        if (rect.IsEmpty || rect.Width < 6 || rect.Height < 6) continue;
+        // Skip tiny/out-of-window elements
+        if (rect.Right < winRect.Left || rect.Left > winRect.Right || rect.Bottom < winRect.Top || rect.Top > winRect.Bottom) continue;
+        boxes.Add(new Dictionary<string, object> {
+          { "tag", tag++ },
+          { "name", Args.Clip(item.Name, 80) },
+          { "kind", Kinds[item.Type].Key },
+          { "x", (int)rect.Left },
+          { "y", (int)rect.Top },
+          { "w", (int)rect.Width },
+          { "h", (int)rect.Height },
+          { "cx", (int)(rect.Left + rect.Width / 2) },
+          { "cy", (int)(rect.Top + rect.Height / 2) },
+        });
+      } catch (ElementNotAvailableException) { } catch (COMException) { }
+    }
+    return boxes;
+  }
+
   /// <summary>Best match first or, with `inOrder`, the first good one on the screen.</summary>
   public static List<Item> Candidates(Window window, string wanted, bool field, bool inOrder) {
     return ScanAll(window)
@@ -752,21 +865,66 @@ class Routine {
 
   public Dictionary<string, object> Run(List<Dictionary<string, object>> steps) {
     string error = null;
-    for (var i = 0; i < steps.Count && error == null; i++) {
-      try {
-        Program.CheckCancelled();
-        Step(steps[i]);
-        Follow();
-      } catch (Exception err) {
-        if (!(err is Problem || err is ElementNotAvailableException || err is InvalidOperationException || err is COMException || err is ArgumentException)) throw;
-        error = "Parei no passo " + (i + 1) + " de " + steps.Count + ": " + err.Message;
+    using (var watch = new AbortWatch()) {
+      for (var i = 0; i < steps.Count && error == null; i++) {
+        try {
+          Program.CheckCancelled();
+          watch.CheckMouseMoved();
+          EmitStepStart(steps[i], i + 1, steps.Count);
+          Step(steps[i]);
+          watch.SyncMouse();
+          Follow();
+        } catch (Exception err) {
+          if (!(err is Problem || err is ElementNotAvailableException || err is InvalidOperationException || err is COMException || err is ArgumentException)) throw;
+          error = "Parei no passo " + (i + 1) + " de " + steps.Count + ": " + err.Message;
+        }
       }
     }
     if (error == null) Thread.Sleep(250);
+    Program.EmitEvent("pilot", new Dictionary<string, object> {
+      { "phase", error == null ? "done" : "halted" },
+      { "label", error == null ? (done.Count > 0 ? done[done.Count - 1] : "Concluído") : error },
+    });
     var text = done.Count > 0 ? "Feito: " + string.Join("; ", done) + "." : "";
     if (error != null) text += "\n" + error;
     var state = window == null ? Desktop.Describe() : TryRead();
     return new Dictionary<string, object> { { "complete", error == null }, { "text", (text + "\n" + state).Trim() }, { "title", window == null ? "" : Native.TitleOf(window.Handle) } };
+  }
+
+  void EmitStepStart(Dictionary<string, object> step, int index, int total) {
+    string verb = "step";
+    string label = "";
+    if (step.ContainsKey("click")) { verb = "click"; label = Args.Clip(Args.Text(step, "click"), 40); }
+    else if (step.ContainsKey("type")) { verb = "type"; label = Args.Clip(Args.Text(step, "into") ?? Args.Text(step, "type"), 40); }
+    else if (step.ContainsKey("open")) { verb = "open"; label = Args.Clip(Args.Text(step, "open"), 40); }
+    else if (step.ContainsKey("key")) { verb = "key"; label = Args.Clip(Args.Text(step, "key"), 30); }
+    else if (step.ContainsKey("scroll")) { verb = "scroll"; label = Args.Text(step, "scroll") == "up" ? "Para cima" : "Para baixo"; }
+    else if (step.ContainsKey("wait")) { verb = "wait"; label = Args.Clip(Args.Text(step, "wait"), 30); }
+    else if (step.ContainsKey("spotify")) { verb = "spotify"; label = Args.Clip(Args.Text(step, "spotify"), 40); }
+    else if (step.ContainsKey("whatsapp")) { verb = "whatsapp"; label = "WhatsApp"; }
+    Program.EmitEvent("pilot", new Dictionary<string, object> {
+      { "phase", "step" },
+      { "step", index },
+      { "total", total },
+      { "verb", verb },
+      { "label", label },
+    });
+  }
+
+  static void EmitTarget(AutomationElement element, string verb, string label) {
+    if (element == null) return;
+    try {
+      var area = element.Current.BoundingRectangle;
+      if (area.IsEmpty || area.Width < 2 || area.Height < 2) return;
+      Program.EmitEvent("pilot", new Dictionary<string, object> {
+        { "phase", "target" },
+        { "verb", verb },
+        { "label", Args.Clip(label, 40) },
+        { "x", (int)(area.Left + area.Width / 2) },
+        { "y", (int)(area.Top + area.Height / 2) },
+        { "rect", new Dictionary<string, object> { { "x", (int)area.Left }, { "y", (int)area.Top }, { "w", (int)area.Width }, { "h", (int)area.Height } } },
+      });
+    } catch (ElementNotAvailableException) { } catch (COMException) { }
   }
 
   string TryRead() {
@@ -963,6 +1121,7 @@ class Routine {
     }
     var twice = Args.Flag(step, "double");
     var right = Args.Flag(step, "right");
+    EmitTarget(element, "click", label);
     if (twice || right || Args.Flag(step, "real") || !Invoke(element)) Point(element, twice, right);
     done.Add((right ? "cliquei com o botão direito em " : "cliquei em ") + label);
     Thread.Sleep(120);
@@ -1030,6 +1189,10 @@ class Routine {
     if (into != null) {
       var reference = AsReference(into);
       element = reference != null ? Reader.ByReference(reference.Value) : Locate(into, true, 1, WaitMs).Element;
+      if (Program.GuardPasswords && Reader.IsPasswordElement(element, into)) {
+        throw new Problem("Bloqueado por segurança: não digito em campos de senha, PIN, OTP ou cartão.");
+      }
+      EmitTarget(element, "type", into);
       // A document may hold work of the person, so it is never replaced.
       if (element.Current.ControlType == ControlType.Document) append = true;
       written = !real && SetValue(element, text, append);
@@ -1040,6 +1203,13 @@ class Routine {
         Input.Press(append ? "ctrl+end" : "ctrl+a");
         Thread.Sleep(30);
       }
+    } else if (Program.GuardPasswords) {
+      try {
+        var focused = AutomationElement.FocusedElement;
+        if (Reader.IsPasswordElement(focused)) {
+          throw new Problem("Bloqueado por segurança: o campo focado é um campo de senha ou código.");
+        }
+      } catch (ElementNotAvailableException) { } catch (COMException) { }
     }
     if (!written) {
       Desktop.Activate(Target());
@@ -1336,6 +1506,7 @@ static class Input {
       } else throw new Problem("Tecla desconhecida: " + part);
     }
     if (codes.Count == 0) throw new Problem("Falta a tecla.");
+    if (codes.Contains(0x1B)) AbortWatch.QuietEscMs(600);
     foreach (var code in codes) Send(Key(code, false));
     Thread.Sleep(20);
     foreach (var code in codes.AsEnumerable().Reverse()) Send(Key(code, true));
@@ -1385,6 +1556,26 @@ static class Input {
       Thread.Sleep(50);
     }
     // Leaves the mouse where the person had it.
+    Native.SetCursorPos(before.X, before.Y);
+  }
+
+  public static void Drag(int x1, int y1, int x2, int y2) {
+    Native.POINT before;
+    Native.GetCursorPos(out before);
+    Native.SetCursorPos(x1, y1);
+    Thread.Sleep(40);
+    Send(Mouse(0x02u, 0));
+    Thread.Sleep(40);
+    const int steps = 18;
+    for (var i = 1; i <= steps; i++) {
+      Program.CheckCancelled();
+      var nx = x1 + (x2 - x1) * i / steps;
+      var ny = y1 + (y2 - y1) * i / steps;
+      Native.SetCursorPos(nx, ny);
+      Thread.Sleep(14);
+    }
+    Send(Mouse(0x04u, 0));
+    Thread.Sleep(40);
     Native.SetCursorPos(before.X, before.Y);
   }
 
@@ -1565,6 +1756,185 @@ static class Audio {
   }
 }
 
+// ---- Pilot Safety Abort Watch (Esc x2 & Mouse-Move Abort, ported from OpenUltron) ----
+
+class AbortWatch : IDisposable {
+  const int MovedPx = 55;
+  static long quietEscUntil;
+  volatile bool running = true;
+  readonly Thread escThread;
+  Native.POINT expected;
+
+  public static void QuietEscMs(int ms) {
+    Interlocked.Exchange(ref quietEscUntil, Environment.TickCount + ms);
+  }
+
+  public AbortWatch() {
+    Native.GetCursorPos(out expected);
+    // Clear any stale key transition
+    Native.GetAsyncKeyState(0x1B);
+    escThread = new Thread(WatchEsc) { IsBackground = true };
+    escThread.Start();
+  }
+
+  void WatchEsc() {
+    var down = false;
+    var lastTap = 0L;
+    while (running) {
+      Thread.Sleep(25);
+      var pressed = (Native.GetAsyncKeyState(0x1B) & 0x8000) != 0;
+      if (pressed && !down) {
+        var now = Environment.TickCount;
+        var quiet = Interlocked.Read(ref quietEscUntil);
+        if (now > quiet) {
+          if (lastTap > 0 && unchecked(now - lastTap) <= 1000) {
+            Program.Cancel("Esc duas vezes — parei tudo.");
+            return;
+          }
+          lastTap = now;
+        }
+      }
+      down = pressed;
+    }
+  }
+
+  public void SyncMouse() {
+    Native.GetCursorPos(out expected);
+  }
+
+  public void CheckMouseMoved() {
+    Native.POINT cur;
+    Native.GetCursorPos(out cur);
+    var dist = Math.Abs(cur.X - expected.X) + Math.Abs(cur.Y - expected.Y);
+    if (dist > MovedPx) {
+      Program.Cancel("Você moveu o mouse, então parei.");
+      Program.CheckCancelled();
+    }
+  }
+
+  public void Dispose() {
+    running = false;
+  }
+}
+
+// ---- Native Screenshot, Numbered Visual Tags & Coordinate Clicks ----
+
+static class ScreenShot {
+  public static Dictionary<string, object> Capture(Dictionary<string, object> request) {
+    var app = Args.Text(request, "app");
+    var tagged = Args.Flag(request, "tagged");
+    var scale = Math.Max(1, Math.Min(2, Args.Number(request, "scale", 1)));
+    var checkPwd = !request.ContainsKey("skipPasswordCheck") || !Args.Flag(request, "skipPasswordCheck");
+
+    Window window = null;
+    Native.RECT rect;
+    if (!string.IsNullOrEmpty(app)) {
+      window = Desktop.Find(app);
+      Desktop.Restore(window);
+      if (Program.GuardPasswords && checkPwd && Reader.HasPassword(window)) {
+        throw new Problem("Bloqueado por segurança: esta janela está exibindo um campo de senha.");
+      }
+      Desktop.Activate(window);
+      Thread.Sleep(120);
+      rect = Native.AreaOf(window.Handle);
+    } else {
+      var monitor = Args.Number(request, "monitor", 0);
+      var screens = Forms.Screen.AllScreens;
+      var bounds = (monitor >= 1 && monitor <= screens.Length) ? screens[monitor - 1].Bounds : Forms.Screen.PrimaryScreen.Bounds;
+      rect = new Native.RECT { Left = bounds.Left, Top = bounds.Top, Right = bounds.Right, Bottom = bounds.Bottom };
+    }
+
+    var w = Math.Max(1, rect.Right - rect.Left);
+    var h = Math.Max(1, rect.Bottom - rect.Top);
+    List<Dictionary<string, object>> tags = null;
+
+    using (var raw = new Bitmap(w, h, PixelFormat.Format32bppArgb)) {
+      using (var g = Graphics.FromImage(raw)) {
+        g.CopyFromScreen(rect.Left, rect.Top, 0, 0, new System.Drawing.Size(w, h), CopyPixelOperation.SourceCopy);
+      }
+
+      Bitmap finalBmp = raw;
+      var ownsFinal = false;
+      if (scale > 1 && w * scale <= 4000 && h * scale <= 4000) {
+        finalBmp = new Bitmap(w * scale, h * scale, PixelFormat.Format32bppArgb);
+        ownsFinal = true;
+        using (var g = Graphics.FromImage(finalBmp)) {
+          g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+          g.DrawImage(raw, 0, 0, w * scale, h * scale);
+        }
+      }
+
+      try {
+        if (tagged && window != null) {
+          tags = Reader.ClickableBoxes(window, 120);
+          using (var g = Graphics.FromImage(finalBmp))
+          using (var font = new Font("Segoe UI", 9 * scale, System.Drawing.FontStyle.Bold))
+          using (var bg = new SolidBrush(Color.FromArgb(220, 220, 24, 24)))
+          using (var fg = new SolidBrush(Color.White))
+          using (var pen = new Pen(Color.FromArgb(200, 235, 45, 45), 1.5f * scale)) {
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            foreach (var box in tags) {
+              var bx = ((int)box["x"] - rect.Left) * scale;
+              var by = ((int)box["y"] - rect.Top) * scale;
+              var bw = (int)box["w"] * scale;
+              var bh = (int)box["h"] * scale;
+              var num = Convert.ToString(box["tag"], CultureInfo.InvariantCulture);
+              g.DrawRectangle(pen, bx, by, Math.Max(4, bw), Math.Max(4, bh));
+              var sz = g.MeasureString(num, font);
+              var lx = Math.Max(0, Math.Min(finalBmp.Width - (int)sz.Width - 4, bx));
+              var ly = Math.Max(0, Math.Min(finalBmp.Height - (int)sz.Height - 2, by));
+              g.FillRectangle(bg, lx, ly, sz.Width + 2, sz.Height);
+              g.DrawString(num, font, fg, lx + 1, ly);
+            }
+          }
+        }
+
+        using (var ms = new MemoryStream()) {
+          finalBmp.Save(ms, ImageFormat.Png);
+          var result = new Dictionary<string, object> {
+            { "image", Convert.ToBase64String(ms.ToArray()) },
+            { "mimeType", "image/png" },
+            { "left", rect.Left },
+            { "top", rect.Top },
+            { "width", w },
+            { "height", h },
+            { "scale", scale },
+          };
+          if (tags != null) result["tags"] = tags;
+          return result;
+        }
+      } finally {
+        if (ownsFinal) finalBmp.Dispose();
+      }
+    }
+  }
+
+  public static string ClickAt(Dictionary<string, object> request) {
+    var app = Args.Text(request, "app");
+    var action = Args.Text(request, "action") ?? "click";
+    var x = Args.Number(request, "x", 0);
+    var y = Args.Number(request, "y", 0);
+    var label = Args.Text(request, "label") ?? ("(" + x + "," + y + ")");
+    if (!string.IsNullOrEmpty(app)) Desktop.Activate(Desktop.Find(app));
+    Program.EmitEvent("pilot", new Dictionary<string, object> {
+      { "phase", "target" },
+      { "verb", action },
+      { "label", Args.Clip(label, 40) },
+      { "x", x },
+      { "y", y },
+      { "rect", new Dictionary<string, object> { { "x", x - 20 }, { "y", y - 14 }, { "w", 40 }, { "h", 28 } } },
+    });
+    if (action == "drag") {
+      Input.Drag(x, y, Args.Number(request, "to_x", x), Args.Number(request, "to_y", y));
+    } else {
+      Input.Click(x, y, action == "double" ? 2 : 1, action == "right");
+    }
+    Thread.Sleep(150);
+    Program.EmitEvent("pilot", new Dictionary<string, object> { { "phase", "done" }, { "label", label } });
+    return "Feito.";
+  }
+}
+
 static class Native {
   public delegate bool WindowVisitor(IntPtr handle, IntPtr data);
 
@@ -1584,6 +1954,12 @@ static class Native {
   [StructLayout(LayoutKind.Sequential)]
   public struct GUITHREADINFO { public int size, flags; public IntPtr active, focus, capture, menu, move, caret; public RECT area; }
 
+  [StructLayout(LayoutKind.Sequential)]
+  public struct LASTINPUTINFO { public uint cbSize; public uint dwTime; }
+
+  [DllImport("user32.dll")] public static extern bool LockWorkStation();
+  [DllImport("user32.dll")] public static extern short GetAsyncKeyState(int vKey);
+  [DllImport("user32.dll")] public static extern bool GetLastInputInfo(ref LASTINPUTINFO info);
   [DllImport("user32.dll")] public static extern bool GetGUIThreadInfo(uint thread, ref GUITHREADINFO info);
   [DllImport("user32.dll")] public static extern IntPtr SetFocus(IntPtr handle);
   [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr value);

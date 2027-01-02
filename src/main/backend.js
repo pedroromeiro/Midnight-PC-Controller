@@ -14,18 +14,32 @@ const MEMORY = {
   "notas.md": "# Notas\n",
 };
 
-export function personalInstructions(settings, folders = {}) {
+const ADHD_PROMPT = `# Modo Foco (TDAH)
+
+- Comece sempre pela resposta principal ou próxima ação imediata.
+- Use no máximo 3 frases curtas e diretas.
+- Se a tarefa for grande, proponha apenas o primeiro passo de cada vez.
+- Evite blocos longos de texto; se o assunto mudar, dê um lembrete gentil do foco anterior se relevante.`;
+
+export function personalInstructions(settings, folders = {}, memorySection = "") {
   const name = settings.get("user.name").trim();
+  const city = settings.get("user.city")?.trim?.() ?? "";
   const extra = settings.get("ai.instructions").trim();
+  const adhd = Boolean(settings.get("ai.adhd"));
   const parts = [];
   if (name) {
     parts.push(
       `# Como chamar o usuário\n\nChame o usuário de "${name}", mesmo que o perfil traga outro nome. Use com naturalidade, de vez em quando, e não em toda frase.`,
     );
   }
+  if (city) {
+    parts.push(`# Cidade padrão\n\nA cidade do usuário é "${city}". Use-a quando ele perguntar sobre o tempo sem citar outra cidade.`);
+  }
   // Knowing them saves the model a trip to the terminal just to ask.
   const places = Object.entries(folders).map(([label, folder]) => `- ${label}: ${folder}`);
   if (places.length) parts.push(`# Pastas do usuário\n\n${places.join("\n")}`);
+  if (memorySection) parts.push(memorySection);
+  if (adhd) parts.push(ADHD_PROMPT);
   if (extra) parts.push(`# Preferências do usuário para o seu comportamento\n\n${extra}`);
   return parts.length ? `${parts.join("\n\n")}\n` : "";
 }
@@ -34,8 +48,8 @@ export class Backend {
   #child = null;
   #starting = null;
 
-  constructor({ settings, resources, dataDir, node, pairingFile, folders }) {
-    Object.assign(this, { settings, resources, dataDir, node, pairingFile, folders });
+  constructor({ settings, resources, dataDir, node, pairingFile, folders, apiUrl = "", apiToken = "", memorySection = () => "" }) {
+    Object.assign(this, { settings, resources, dataDir, node, pairingFile, folders, apiUrl, apiToken, memorySection });
     this.agentDir = path.join(dataDir, "agent");
     this.folder = path.join(dataDir, "engine");
     this.configDir = path.join(this.folder, "config");
@@ -43,13 +57,14 @@ export class Backend {
 
   /** Changes to this file are picked up without a restart, except for the key. */
   writeConfig() {
-    const { settings, resources, node, agentDir, pairingFile } = this;
+    const { settings, resources, node, agentDir, pairingFile, apiUrl, apiToken } = this;
     fs.mkdirSync(path.join(agentDir, "memory"), { recursive: true });
     for (const [name, content] of Object.entries(MEMORY)) {
       const file = path.join(agentDir, "memory", name);
       if (!fs.existsSync(file)) fs.writeFileSync(file, content);
     }
-    fs.writeFileSync(path.join(agentDir, "instructions.md"), personalInstructions(settings, this.folders));
+    const mem = typeof this.memorySection === "function" ? this.memorySection() : "";
+    fs.writeFileSync(path.join(agentDir, "instructions.md"), personalInstructions(settings, this.folders, mem));
     const copy = (from, to) => {
       const target = path.join(this.configDir, to);
       fs.mkdirSync(path.dirname(target), { recursive: true });
@@ -57,7 +72,7 @@ export class Backend {
     };
     copy("midnight.md", "agents/midnight.md");
     copy("plugins/utf8.js", "plugins/utf8.js");
-    const config = openCodeConfig({ settings, node, resources, agentDir, pairingFile });
+    const config = openCodeConfig({ settings, node, resources, agentDir, pairingFile, apiUrl, apiToken });
     fs.writeFileSync(path.join(this.configDir, "opencode.json"), JSON.stringify(config, null, 2));
   }
 

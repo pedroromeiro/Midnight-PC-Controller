@@ -4,14 +4,17 @@
 
 import { EventEmitter } from "node:events";
 import WebSocket from "ws";
+import { isIncompleteEnding } from "./echo.js";
 import { splitWakeWord } from "./keywords.js";
 
 const HOST = "generativelanguage.googleapis.com";
 const CONNECT_TIMEOUT_MS = 10000;
 const NO_SPEECH_MS = 8000;
 const STALLED_EXTRA_MS = 1400;
+const HESITATION_EXTRA_MS = 900;
 const FLUSH_MS = 3000;
 const MAX_TURN_MS = 90000;
+const MAX_AUDIO_BYTES = 16000 * 2 * 25;
 
 export function buildLiveUrl(apiKey) {
   return `wss://${HOST}/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=${encodeURIComponent(apiKey)}`;
@@ -34,6 +37,8 @@ export class LiveTurn extends EventEmitter {
   #ended = false;
   #flushing = false;
   #queue = [];
+  #pcm = [];
+  #pcmBytes = 0;
   #final = [];
   #interim = "";
   #timer = null;
@@ -68,12 +73,26 @@ export class LiveTurn extends EventEmitter {
     return this.#split().found;
   }
 
+  get lastAudio() {
+    return this.#pcm.length ? Buffer.concat(this.#pcm) : null;
+  }
+
   #split() {
     return splitWakeWord([...this.#final, this.#interim].filter(Boolean).join(" "), this.wakeWord);
   }
 
+  #recordPcm(chunk) {
+    const buf = Buffer.from(chunk);
+    this.#pcm.push(buf);
+    this.#pcmBytes += buf.length;
+    while (this.#pcmBytes > MAX_AUDIO_BYTES && this.#pcm.length > 1) {
+      this.#pcmBytes -= this.#pcm.shift().length;
+    }
+  }
+
   write(chunk) {
     if (this.#ended || this.#flushing) return;
+    this.#recordPcm(chunk);
     if (this.#ready) this.#sendAudio(chunk);
     else this.#queue.push(chunk);
   }
@@ -124,7 +143,9 @@ export class LiveTurn extends EventEmitter {
       if (this.#flushing) return this.#end();
       this.emit("interim", this.text);
       // Only the wake word so far: keep waiting for the request itself.
-      this.#wait(this.text ? this.pauseMs : NO_SPEECH_MS, () => this.#end());
+      // Hesitation-aware endpointing (OpenUltron): wait slightly longer on trailing conjunctions.
+      const waitMs = !this.text ? NO_SPEECH_MS : this.pauseMs + (isIncompleteEnding(this.text) ? HESITATION_EXTRA_MS : 0);
+      this.#wait(waitMs, () => this.#end());
     }
   }
 

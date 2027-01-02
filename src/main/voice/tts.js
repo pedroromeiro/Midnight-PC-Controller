@@ -3,6 +3,7 @@
 
 import { ask, askJson, parseEventStream } from "../http.js";
 import { findProvider } from "../ai.js";
+import { applyMetallic } from "./fx.js";
 
 export const SPEECH_RATE = 24000;
 
@@ -351,7 +352,8 @@ export function synthesize(settings, text, signal) {
   if (options.provider.id === "windows") return null;
   const missing = missingFor(options) ?? (options.voice ? null : "Escolha uma voz nas configurações.");
   if (missing) throw new Error(missing);
-  return wholeSamples(options.provider.speak({ ...options, text, signal }));
+  const raw = wholeSamples(options.provider.speak({ ...options, text, signal }));
+  return settings.get("tts.metallic") ? applyMetallic(raw, 1) : raw;
 }
 
 // Samples can be split between network chunks, and some services add a WAV
