@@ -95,10 +95,27 @@ export async function analyzeWebcamFrame({ frameBase64, question, settings, fetc
     attempts.push(() => callGeminiVision({ key: activeKey, model: activeModel || "gemini-2.5-flash", base64, question, fetchImpl }));
   } else if (provider === "openai" && activeKey) {
     attempts.push(() => callOpenAiVision({ url: "https://api.openai.com/v1/chat/completions", key: activeKey, model: activeModel || "gpt-4o-mini", base64, question, fetchImpl }));
+  } else if (provider === "apx") {
+    const url = `${String(settings.get("ai.apx.baseURL") || "https://ai.raisetech.online/v1").replace(/\/+$/, "")}/chat/completions`;
+    attempts.push(() =>
+      callOpenAiVision({
+        url,
+        key: activeKey,
+        model: activeModel || "deepseek-v4.1-flash",
+        base64,
+        question,
+        fetchImpl,
+      }),
+    );
   } else if (provider === "openrouter" && activeKey) {
     attempts.push(() => callOpenAiVision({ url: "https://openrouter.ai/api/v1/chat/completions", key: activeKey, model: activeModel || "google/gemma-4-26b-a4b-it:free", base64, question, fetchImpl }));
   } else if (provider === "nvidia" && activeKey) {
     attempts.push(() => callOpenAiVision({ url: "https://integrate.api.nvidia.com/v1/chat/completions", key: activeKey, model: activeModel || "nvidia/nemotron-3.5-super-vl-120b-a12b", base64, question, fetchImpl }));
+  } else if (provider === "custom" && activeKey) {
+    const base = String(settings.get(`ai.${provider}.baseURL`) || "").trim().replace(/\/+$/, "");
+    if (/^https?:\/\//.test(base)) {
+      attempts.push(() => callOpenAiVision({ url: `${base}/chat/completions`, key: activeKey, model: activeModel || "", base64, question, fetchImpl }));
+    }
   }
 
   // 2. OpenUltron free cloud VL cascade (when user has NVIDIA or OpenRouter keys saved)
@@ -122,6 +139,33 @@ export async function analyzeWebcamFrame({ frameBase64, question, settings, fetc
         url: "https://openrouter.ai/api/v1/chat/completions",
         key: orKey,
         model: "google/gemma-4-26b-a4b-it:free",
+        base64,
+        question,
+        fetchImpl,
+      }),
+    );
+  }
+  // A chave da APX ou do Gemini salva também serve quando o cérebro é outro.
+  const apxKey = settings.key("apx");
+  if (apxKey && provider !== "apx") {
+    const url = `${String(settings.get("ai.apx.baseURL") || "https://ai.raisetech.online/v1").replace(/\/+$/, "")}/chat/completions`;
+    attempts.push(() =>
+      callOpenAiVision({
+        url,
+        key: apxKey,
+        model: settings.get("ai.apx.model") || "deepseek-v4.1-flash",
+        base64,
+        question,
+        fetchImpl,
+      }),
+    );
+  }
+  const googleKey = settings.key("google");
+  if (googleKey && provider !== "google") {
+    attempts.push(() =>
+      callGeminiVision({
+        key: googleKey,
+        model: settings.get("ai.google.model") || "gemini-2.5-flash",
         base64,
         question,
         fetchImpl,
